@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -18,6 +18,7 @@ run: ## Start the gateway with public routes only (Ctrl-C stops both)
 
 up: ## Start local Postgres and Redis (needs Docker)
 	docker compose up -d --wait
+	docker compose exec -T postgres psql -qU postgres -v ON_ERROR_STOP=1 <deploy/local/initdb.sql
 
 down: ## Stop local programs and containers; stored data is kept
 	./scripts/local.sh down
@@ -68,10 +69,20 @@ bench: ## Measure added latency (needs k6 and make up; RATE, DURATION, RUNS can 
 fuzz: ## Fuzz the router for 30 seconds
 	go test -run '^$$' -fuzz=FuzzMatch -fuzztime=30s ./internal/router
 
-stack: ## Run the smoke checks, then the attack tests
+quickstart: ## Run the code in docs/QUICKSTART.md (needs make up)
+	./scripts/local.sh quickstart
+
+sdk-typescript: ## Build and test the TypeScript SDK (needs Node 22 or newer)
+	cd sdk/typescript && npm ci --no-audit --no-fund && npm test
+
+sdk-python: ## Test and check the Python SDK (needs uv)
+	$(MAKE) -C sdk/python check
+
+stack: ## Run the smoke checks, the quick start, then the attack tests
 	./scripts/local.sh smoke
+	./scripts/local.sh quickstart
 	./scripts/local.sh attack
 
 acceptance: up ## Run every check except the benchmarks
-	$(MAKE) -j lint test vuln secrets stack TESTFLAGS=-count=1
+	$(MAKE) -j lint test vuln secrets stack sdk-typescript sdk-python TESTFLAGS=-count=1
 	$(MAKE) fuzz
