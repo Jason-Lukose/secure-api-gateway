@@ -21,6 +21,7 @@ const (
 	CodeBackendDown    = "backend_unavailable"
 	CodeBackendTimeout = "backend_timeout"
 	CodeInternal       = "internal_error"
+	CodeMethod         = "method_not_allowed"
 )
 
 type body struct {
