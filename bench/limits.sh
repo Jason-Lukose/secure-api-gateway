@@ -8,7 +8,7 @@ out=docs/results/$(date +%F)-limits-$commit
 mkdir -p "$out"
 
 prepare_access
-bin/samplebackend >tmp/backend.log 2>&1 & pids+=($!)
+bin/samplebackend >tmp/backend.log 2>&1 & started $!
 for port in 8080 8081 8082; do start_access $port; done
 check_started
 {

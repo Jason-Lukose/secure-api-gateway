@@ -10,8 +10,8 @@ out=docs/results/$(date +%F)-access-$commit
 mkdir -p "$out"
 
 prepare_access
-bin/samplebackend >tmp/backend.log 2>&1 & pids+=($!)
-env -u DATABASE_URL bin/gateway -config bench/routes.yaml >tmp/bench-gateway.log 2>&1 & pids+=($!)
+bin/samplebackend >tmp/backend.log 2>&1 & started $!
+env -u DATABASE_URL bin/gateway -config bench/routes.yaml >tmp/bench-gateway.log 2>&1 & started $!
 start_access 8081
 check_started
 
@@ -29,7 +29,7 @@ done
   echo "- Versions: $(go env GOVERSION), $(k6 version | head -1), Postgres 18.7 and Redis 8.12.2 in Docker"
   echo "- Command: \`RATE=$RATE DURATION=$DURATION RUNS=$RUNS make bench\`"
   echo "- Workload: GET with a small fixed JSON response over HTTP/1.1, no TLS"
-  echo "- \`gateway\` is a public route. \`key\` also checks an API key, its scope, and a rate limit in Redis"
+  echo "- \`gateway\` is a public route. \`key\` also checks an API key, its scope, and a rate limit in Redis. The key's record is cached for 10 seconds, so few requests wait for Postgres"
   echo
   go run ./bench/summary "$out"
   echo

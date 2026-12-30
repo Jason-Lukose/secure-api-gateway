@@ -20,7 +20,7 @@ up: ## Start local Postgres and Redis (needs Docker)
 	docker compose up -d --wait
 
 down: ## Stop local programs and containers; stored data is kept
-	-pkill -f '^bin/(gateway|samplebackend|sampleissuer)'
+	./scripts/local.sh down
 	docker compose down
 
 db-check: ## Show the database versions and roles
@@ -43,6 +43,7 @@ fmt: ## Format the code
 lint: ## Check formatting and run static analysis
 	$(TOOL) golangci-lint fmt --diff
 	$(TOOL) golangci-lint run
+	$(TOOL) sqlc diff
 	./scripts/check-threats.sh
 
 check-threats: ## Check that the threat model's test links are true

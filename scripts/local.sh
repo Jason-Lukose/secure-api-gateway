@@ -3,6 +3,7 @@
 #   local.sh run      public routes from a file; needs only Go
 #   local.sh access   sign-in, limits, and routes from Postgres; needs `make up`
 #   local.sh smoke    check the main behaviours of both, then stop
+#   local.sh down     stop programs that an interrupted run left behind
 #   local.sh attack   run the attack tests against the second
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,10 +13,20 @@ pids=()
 stop() {
   for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  pids=()
+  pids=(); rm -f "tmp/pids.$$"
 }
+started() { pids+=("$1"); mkdir -p tmp; echo "$1" >>"tmp/pids.$$"; } # `down` reads this file
 trap stop EXIT
 trap 'exit 0' INT TERM
+
+if [ "${1:-}" = down ]; then # stop what an interrupted run left behind, and nothing else
+  for p in $(cat tmp/pids.* 2>/dev/null); do
+    case "$(ps -o command= -p "$p" 2>/dev/null)" in
+      bin/gateway|bin/gateway\ *|bin/samplebackend*|bin/sampleissuer*) kill "$p" && echo "stopped $p" ;;
+    esac
+  done
+  rm -f tmp/pids.*; trap - EXIT; exit 0
+fi
 
 for port in 8080 9001 9443; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
@@ -35,8 +46,8 @@ wait_for() { # URL
 }
 
 start_public() {
-  bin/samplebackend >tmp/backend.log 2>&1 & pids+=($!)
-  env -u DATABASE_URL bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; pids+=("$gw_pid")
+  bin/samplebackend >tmp/backend.log 2>&1 & started $!
+  env -u DATABASE_URL bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; started "$gw_pid"
   wait_for http://127.0.0.1:9001/ok; wait_for "$GW"
 }
 
@@ -52,11 +63,11 @@ start_access() {
   KEY=$(new_key acme orders:read)
   GLOBEX_KEY=$(new_key globex orders:read)
   export KEY GLOBEX_KEY
-  bin/samplebackend >tmp/backend.log 2>&1 & pids+=($!)
-  bin/sampleissuer >tmp/issuer.log 2>&1 & pids+=($!)
+  bin/samplebackend >tmp/backend.log 2>&1 & started $!
+  bin/sampleissuer >tmp/issuer.log 2>&1 & started $!
   wait_for https://127.0.0.1:9443/keys
   DATABASE_URL="postgres://gateway_app:local-app@$db" REDIS_ADDR=127.0.0.1:56379 GATEWAY_LISTEN=127.0.0.1:8080 \
-    bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; pids+=("$gw_pid")
+    bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; started "$gw_pid"
   wait_for http://127.0.0.1:9001/ok; wait_for "$GW"
 }
 new_key() { bin/gatewayctl key-create -tenant "$1" -client partner-1 -scopes "$2" -expires 1h 2>>tmp/ctl.log; }
@@ -123,12 +134,12 @@ case "${1:-run}" in
 run)
   start_public
   echo "Try: curl -i -H 'Host: api.acme.test' $GW/orders/echo"
-  tail -f -n +1 tmp/gateway.log & pids+=($!)
+  tail -f -n +1 tmp/gateway.log & started $!
   wait "$gw_pid" ;;
 access)
   start_access
   echo "Try: curl -i -H 'Host: api.acme.test' -H 'X-API-Key: $KEY' $GW/orders/echo"
-  tail -f -n +1 tmp/gateway.log & pids+=($!)
+  tail -f -n +1 tmp/gateway.log & started $!
   wait "$gw_pid" ;;
 smoke)
   start_public; smoke_public; stop

@@ -54,6 +54,9 @@ func load(dir, target string) run {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			fail(fmt.Errorf("%s: %w", f, err))
 		}
+		if r.Failed > 0 || r.Dropped > 0 || r.Requests == 0 {
+			fail(fmt.Errorf("%s: %.0f failed, %.0f dropped of %.0f requests; its latency means nothing", f, r.Failed, r.Dropped, r.Requests))
+		}
 		row(target, fmt.Sprint(i+1), r)
 		runs = append(runs, r)
 	}

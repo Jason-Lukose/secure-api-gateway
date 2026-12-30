@@ -4,13 +4,14 @@ db=127.0.0.1:55432/gateway?sslmode=disable # local containers only; see compose.
 commit=$(git rev-parse --short HEAD)
 [ -z "$(git status --porcelain -- cmd internal bench go.mod go.sum)" ] || commit="$commit-dirty"
 pids=()
-trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null || true' EXIT
 mkdir -p tmp
+started() { pids+=("$1"); echo "$1" >>"tmp/pids.$$"; } # `make down` reads this file
+trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null || true; rm -f "tmp/pids.$$"' EXIT
 go build -o bin/ ./cmd/...
 
 start_access() { # one gateway on the given port, with Postgres and Redis
   DATABASE_URL="postgres://gateway_app:local-app@$db" REDIS_ADDR=127.0.0.1:56379 GATEWAY_LISTEN="127.0.0.1:$1" \
-    bin/gateway >"tmp/bench-$1.log" 2>&1 & pids+=($!)
+    bin/gateway >"tmp/bench-$1.log" 2>&1 & started $!
 }
 prepare_access() { # sets KEY
   export ADMIN_DATABASE_URL="postgres://gateway_admin:local-admin@$db" OWNER_DATABASE_URL="postgres://gateway_owner:local-owner@$db"
