@@ -89,7 +89,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | planned |
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
-| T-19 | D | Too many open connections | Cap on total connections | `TestS02_ConnectionCap` | planned |
+| T-19 | D | Too many open connections | Cap on total connections | `TestS02_ConnectionCap` | built |
 | T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis | `TestS14_LimitHoldsAcrossInstances` | planned |
 | T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | planned |
 | T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
