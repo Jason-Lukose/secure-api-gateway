@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import { connect } from "node:net";
 import { test } from "node:test";
 import { verifyWebhook, WebhookVerificationError } from "../dist/index.js";
 
@@ -101,4 +103,29 @@ test("a signed body must be an event whose id equals webhook-id", () => {
   refuses(signed(`{"id":"${ID}"}`), "invalid_body");
   // The signature is checked before the body is parsed.
   refuses({ body: "not json" }, "no_matching_signature");
+});
+
+test("the example receiver survives a sender that hangs up half way", async () => {
+  const { receiver } = await import("../examples/receiver.ts");
+  const server = receiver(SECRET);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const failures = [];
+  const record = (error) => failures.push(error);
+  process.on("unhandledRejection", record);
+  try {
+    const socket = connect(port, "127.0.0.1");
+    socket.write("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npart");
+    await once(server, "request");
+    socket.destroy();
+    await once(socket, "close");
+    const answer = await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
+    assert.equal(answer.status, 400);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(failures, []);
+  } finally {
+    process.off("unhandledRejection", record);
+    server.closeAllConnections();
+    server.close();
+  }
 });
