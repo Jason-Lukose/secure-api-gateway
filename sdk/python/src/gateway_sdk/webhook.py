@@ -18,6 +18,7 @@ from .models import Event
 
 _NAMES = ("webhook-id", "webhook-timestamp", "webhook-signature")
 _PREFIX = "whsec_"
+_MIN_KEY_BYTES = 16
 
 
 class WebhookVerificationError(Exception):
@@ -92,8 +93,8 @@ def _keys(secrets: Sequence[str]) -> list[bytes]:
             key = base64.b64decode(secret[len(_PREFIX) :], validate=True)
         except (binascii.Error, ValueError):
             raise bad from None
-        if not key:
-            raise bad  # anyone can sign with an empty key
+        if len(key) < _MIN_KEY_BYTES:
+            raise bad  # anyone could guess it
         keys.append(key)
     if not keys:
         raise bad
@@ -124,6 +125,8 @@ def _headers(headers: Any) -> tuple[str, str, str]:
         name = name.lower()
         if name not in _NAMES:
             continue
+        if isinstance(value, (list, tuple)) and len(value) == 1:
+            value = value[0]  # some frameworks give a list of values for each name
         if isinstance(value, bytes):
             value = value.decode("latin-1")
         if name in found or not isinstance(value, str):

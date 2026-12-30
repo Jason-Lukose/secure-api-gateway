@@ -16,7 +16,7 @@ export interface Endpoint {
   url: string;
   eventTypes: string[];
   enabled: boolean;
-  disabledReason: "by_owner" | "gone" | "failing" | (string & {}) | null;
+  disabledReason: "by_owner" | "by_operator" | "gone" | "failing" | (string & {}) | null;
   failingSince: string | null;
   createdAt: string;
   secrets: EndpointSecretInfo[];

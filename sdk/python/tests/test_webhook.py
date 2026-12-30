@@ -115,10 +115,14 @@ class VerifyTest(unittest.TestCase):
             twice = [*HEADERS.items(), (name.upper(), HEADERS[name])]
             self.reason("duplicate_header", headers=twice)
             self.reason("duplicate_header", headers=dict(twice))
-            self.reason("duplicate_header", headers={**HEADERS, name: [HEADERS[name]]})
+            self.reason("duplicate_header", headers={**HEADERS, name: [HEADERS[name]] * 2})
+
+    def test_one_value_in_a_list_is_accepted(self) -> None:
+        verify_webhook(BODY, {k: [v] for k, v in HEADERS.items()}, SECRET, now=NOW)
 
     def test_configuration_mistakes(self) -> None:
-        for secrets in ([], "", "whsec_", "whsec_!!!", SECRET[6:], [SECRET, "nope"]):
+        short = "whsec_c2hvcnQ="  # a key anyone could guess
+        for secrets in ([], "", "whsec_", "whsec_!!!", short, SECRET[6:], [SECRET, "nope"]):
             self.reason("invalid_secret", secrets=secrets)
         for tolerance in (-1, float("inf"), float("nan")):
             self.reason("invalid_tolerance", tolerance=tolerance)
