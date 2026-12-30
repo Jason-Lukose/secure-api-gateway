@@ -1,0 +1,31 @@
+.DEFAULT_GOAL := help
+TOOL := go tool -modfile=tools/go.mod
+
+.PHONY: help setup build fmt lint test vuln secrets
+
+help: ## List targets
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
+
+setup: ## Download pinned dependencies and tools
+	go mod download
+	go mod download -modfile=tools/go.mod
+
+build: ## Build both programs into bin/
+	go build -o bin/ ./cmd/...
+
+fmt: ## Format the code
+	$(TOOL) golangci-lint fmt
+
+lint: ## Check formatting and run static analysis
+	$(TOOL) golangci-lint fmt --diff
+	$(TOOL) golangci-lint run
+
+test: ## Run all tests with the race detector
+	go test -race ./...
+
+vuln: ## Check dependencies for known vulnerabilities
+	$(TOOL) govulncheck ./...
+
+secrets: ## Scan files and history for secrets
+	gitleaks dir . --redact
+	gitleaks git . --redact
