@@ -392,3 +392,76 @@ func TestS02_RefusalOutlivesASlowBody(t *testing.T) {
 		t.Errorf("refusal timeout %v, body timeout %v", p.refusalTimeout, f.snap.Limits.BodyIdleTimeout)
 	}
 }
+
+func TestS10_BadTokensAloneBlockTheAddress(t *testing.T) {
+	f := newFixture(t, nil)
+	counts := map[int]int{}
+	for range 100 {
+		counts[f.do("GET", orders, "Authorization", "Bearer guess").Code]++
+	}
+	if counts[401] > failureLimit.Burst+5 || counts[401]+counts[429] != 100 {
+		t.Errorf("statuses %v, want about %d refusals and then 429", counts, failureLimit.Burst)
+	}
+}
+
+type nameless struct{}
+
+func (nameless) Verify(context.Context, config.Tenant, string) (identity.Client, error) {
+	return identity.Client{Tenant: "acme", Scopes: []string{"orders:read"}, Method: identity.MethodToken}, nil
+}
+
+// Nameless clients would all share one limit, and the backend could not tell them apart.
+func TestS08_ClientWithoutANameIsRefused(t *testing.T) {
+	f := newFixture(t, func(_ *fixture, d *Deps) { d.Tokens = nameless{} })
+	wantStatus(t, f.do("GET", orders, "Authorization", "Bearer x"), 401, "invalid_credential")
+	if len(f.received) != 0 {
+		t.Error("the request reached the backend")
+	}
+}
+
+func TestS11_ProtectedRouteNeedsItsTenant(t *testing.T) {
+	f := newFixture(t, nil)
+	delete(f.snap.Tenants, "globex")
+	if err := f.gw.Update(f.snap); err == nil {
+		t.Error("loaded a protected route whose tenant does not exist")
+	}
+}
+
+func TestS10_BlockedListIsBounded(t *testing.T) {
+	a := newAuthenticator(Deps{})
+	for i := range maxBlocked + 100 {
+		a.block(fmt.Sprint("a", i), time.Hour)
+	}
+	if n := len(a.blocked); n != maxBlocked {
+		t.Errorf("%d addresses remembered, want %d", n, maxBlocked)
+	}
+	// Entries that have ended make room.
+	for k := range a.blocked {
+		a.blocked[k] = time.Now().Add(-time.Second)
+	}
+	a.block("new", time.Hour)
+	if len(a.blocked) != 1 || a.blockedFor("new") <= 0 {
+		t.Errorf("%d addresses remembered after all others ended", len(a.blocked))
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error { d.deadline = t; return nil }
+
+// A connection keeps the write deadline of its previous request. If that one has
+// passed, a refusal would be cut off.
+func TestS02_RefusalReplacesTheOldWriteDeadline(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, target := range []string{orders, "http://api.acme.test/nowhere"} {
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), deadline: time.Now().Add(-time.Minute)}
+		start := time.Now()
+		f.gw.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+		if want := start.Add(f.gw.current.Load().refusalTimeout); w.deadline.Before(want) {
+			t.Errorf("%s (%d): write deadline %v, want at least %v", target, w.Code, w.deadline, want)
+		}
+	}
+}

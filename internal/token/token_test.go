@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -449,8 +450,15 @@ func TestS09_BadKeyListsAreRefused(t *testing.T) {
 	encryption := rsaJWK("enc", &rsaKey.PublicKey)
 	encryption["use"] = "enc"
 	list := func(keys ...map[string]any) []byte { return must(json.Marshal(map[string]any{"keys": keys})) }
+	var many []map[string]any
+	for i := range maxKeys + 1 {
+		many = append(many, rsaJWK(fmt.Sprint("k", i), &rsaKey.PublicKey))
+	}
+	if keys, err := parseKeys(list(many[:maxKeys]...)); err != nil || len(keys) != maxKeys {
+		t.Errorf("a list of %d good keys gave %d: %v", maxKeys, len(keys), err)
+	}
 	for name, body := range map[string][]byte{
-		"same ID twice": list(good, good), "too many": list(slices.Repeat([]map[string]any{encryption}, maxKeys+1)...),
+		"same ID twice": list(good, good), "too many": list(many...),
 		"only an encryption key": list(encryption), "empty": list(), "not JSON": []byte("<html>"),
 	} {
 		if keys, err := parseKeys(body); err == nil {
@@ -505,4 +513,52 @@ func TestS09_CacheOnlyNeverFetches(t *testing.T) {
 	if _, err := v.Verify(ctx, tenant, sign(edit{})); err != nil {
 		t.Errorf("a known key was refused: %v", err)
 	}
+}
+
+// The last character of a signature holds spare bits. Ignoring them would give one
+// token several spellings, so a copy could slip past anything that compares tokens.
+func TestS08_SignatureHasOnlyOneSpelling(t *testing.T) {
+	v, _, tenant := setup()
+	raw := sign(edit{})
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, raw[len(raw)-1])
+	other := raw[:len(raw)-1] + alphabet[last+1:last+2]
+	signature := func(s string) string {
+		return string(must(base64.RawURLEncoding.DecodeString(s[strings.LastIndexByte(s, '.')+1:])))
+	}
+	if signature(raw) != signature(other) {
+		t.Fatal("test is wrong: the two spellings differ in more than spare bits")
+	}
+	if _, err := v.Verify(t.Context(), tenant, raw); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, v, tenant, other)
+}
+
+// A huge key would make every check slow.
+func TestS09_RSAKeySizeIsBounded(t *testing.T) {
+	for bits, want := range map[int]bool{2047: false, 2048: true, 8192: true, 8193: false} {
+		n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+		n.SetBit(n, 0, 1)
+		body := must(json.Marshal(map[string]any{"keys": []any{rsaJWK("k", &rsa.PublicKey{N: n, E: 65537})}}))
+		if keys, err := parseKeys(body); (err == nil) != want {
+			t.Errorf("%d bits: %d keys, error %v; want accepted = %v", bits, len(keys), err, want)
+		}
+	}
+}
+
+// A key may be withdrawn while a slow answer is on its way, so its age counts from
+// the question, not the answer.
+func TestS09_KeyAgeCountsFromTheStartOfTheFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v, s, tenant := setup()
+		s.delay = 2 * time.Minute
+		raw := sign(edit{claims: map[string]any{"exp": time.Now().Add(time.Hour).Unix()}})
+		if _, err := v.Verify(t.Context(), tenant, raw); err != nil {
+			t.Fatal(err)
+		}
+		s.set(func() { s.keys, s.delay = s.keys[1:], time.Second })
+		time.Sleep(mustRefresh - 2*time.Minute)
+		wantInvalid(t, v, tenant, raw)
+	})
 }
