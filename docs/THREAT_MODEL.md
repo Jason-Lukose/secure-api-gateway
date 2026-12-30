@@ -137,7 +137,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 |---|---|---|---|---|---|
 | T-45 | R | An admin change cannot be traced to anyone | Audit log, never holding full keys (S-28) | Audit test in M4 | later: M4. Until then `gatewayctl` writes a structured log line |
 | T-46 | E | A stolen console session or cross-site request | OpenID Connect, secure cookies, CSRF protection | Console tests in M4 | later: M4 |
-| T-47 | I | New API key ends up in shell history or logs | Print it once to the terminal; never accept a key as an argument | `TestS10_KeyIsShownOnce` | planned |
+| T-47 | I | New API key ends up in shell history or logs | Print it once to the terminal; never accept a key as an argument | `TestS10_KeyIsShownOnce` | built |
 | T-48 | T | A vulnerable dependency or altered CI action | `govulncheck`, `gitleaks`, and actions pinned by commit | `make vuln`, `make secrets` | built |
 
 ### Webhooks
