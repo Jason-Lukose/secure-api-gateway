@@ -4,11 +4,16 @@
 package testenv
 
 import (
+	"context"
+	"crypto/rand"
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -26,6 +31,38 @@ func Postgres(t testing.TB, role string) string {
 		Host: addr, Path: "/gateway", RawQuery: "sslmode=disable",
 	}
 	return u.String()
+}
+
+// Tenant returns a new random tenant ID and removes its rows after the test. It
+// connects past row security; the password is the local one from compose.yaml.
+func Tenant(t testing.TB) string {
+	t.Helper()
+	u, err := url.Parse(Postgres(t, "owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword("postgres", "local-superuser-only")
+	conn, err := pgx.Connect(t.Context(), u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "t-" + strings.ToLower(rand.Text()[:12])
+	t.Cleanup(func() {
+		ctx := context.Background() // the test's own context has ended
+		defer func() { _ = conn.Close(ctx) }()
+		for _, q := range []string{
+			"DELETE FROM api_keys WHERE tenant_id = $1",
+			"DELETE FROM clients WHERE tenant_id = $1",
+			"DELETE FROM routes WHERE tenant_id = $1",
+			"DELETE FROM issuers WHERE tenant_id = $1",
+			"DELETE FROM tenants WHERE id = $1",
+		} {
+			if _, err := conn.Exec(ctx, q, id); err != nil {
+				t.Errorf("cleanup: %v", err)
+			}
+		}
+	})
+	return id
 }
 
 // Redis returns the host:port of the local Redis.

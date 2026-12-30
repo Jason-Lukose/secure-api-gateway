@@ -72,12 +72,12 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
 | T-01 | S | Faked `X-Forwarded-*` or `X-Gateway-*` headers | Drop callers' copies, set our own | `TestS04_CallerCannotFakeIdentityHeaders` | built |
-| T-02 | S | Token with a changed payload or signature | Verify the signature with the tenant's keys | `TestS08_AlteredTokenRejected` | planned |
-| T-03 | S | Algorithm confusion: `none`, or HS256 signed with the public key | Fixed list of asymmetric algorithms per issuer; the key type must match | `TestS08_AlgorithmConfusionRejected` | planned |
-| T-04 | S | Expired, not-yet-valid, or never-expiring token | Require `exp`; check `nbf`; allow at most 30s of clock difference | `TestS08_TimeClaims` | planned |
-| T-05 | E | Token issued for another service, or an ID token used as an access token | Exact `iss`, required `aud`, and `typ` of `at+jwt` unless the tenant opts out | `TestS08_WrongIssuerAudienceOrType` | planned |
-| T-06 | E | Token points to the attacker's own key through `jku`, `x5u`, or `jwk` | Ignore those fields; use only the configured key server | `TestS08_TokenCannotChooseItsKey` | planned |
-| T-07 | D | Random key IDs force endless key fetches | One shared fetch at a time and a minimum wait between refreshes per tenant | `TestS09_UnknownKeyIDsDoNotFloodIssuer` | planned |
+| T-02 | S | Token with a changed payload or signature | Verify the signature with the tenant's keys | `TestS08_AlteredTokenRejected` | built |
+| T-03 | S | Algorithm confusion: `none`, or HS256 signed with the public key | Fixed list of asymmetric algorithms per issuer; the key type must match | `TestS08_AlgorithmConfusionRejected` | built |
+| T-04 | S | Expired, not-yet-valid, or never-expiring token | Require `exp`; check `nbf`; allow at most 30s of clock difference | `TestS08_TimeClaims` | built |
+| T-05 | E | Token issued for another service, or an ID token used as an access token | Exact `iss`, required `aud`, and `typ` of `at+jwt` unless the tenant opts out | `TestS08_WrongIssuerAudienceOrType` | built |
+| T-06 | E | Token points to the attacker's own key through `jku`, `x5u`, or `jwk` | Ignore those fields; use only the configured key server | `TestS08_TokenCannotChooseItsKey` | built |
+| T-07 | D | Random key IDs force endless key fetches | One shared fetch at a time and a minimum wait between refreshes per tenant | `TestS09_UnknownKeyIDsDoNotFloodIssuer` | built |
 | T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address | `TestS10_FailedAttemptsAreLimited` | planned |
 | T-09 | I | Timing or error text reveals whether a key exists | Same 401 for every failure; compare hashes in constant time | `TestS10_FailuresLookTheSame` | planned |
 | T-10 | S | Revoked or expired key still works | Expiry checked on every request; cached keys live at most 10s | `TestS10_RevokedKeyStopsWithinCacheLifetime` | planned |
@@ -115,19 +115,19 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
 | T-34 | I | Key-server URL, or its redirect, points inside our network | HTTPS only, same address check as backends, no redirects | `TestS20_KeyServerCannotReachPrivateAddresses` | planned |
-| T-35 | D | Huge, slow, or invalid key list | Size limit, timeout, and keep the last good keys for a limited time | `TestS09_BadKeyServerKeepsLastGoodKeys` | planned |
-| T-36 | S | A key the issuer withdrew is trusted forever | Refresh on a schedule; drop keys that disappear; hard maximum age | `TestS09_RemovedKeyStopsWorking` | planned |
-| T-37 | E | Tenant A's issuer signs tokens for tenant B | Keys belong to one tenant, chosen by the request's host and never by the token | `TestS13_TokenFromAnotherTenantRejected` | planned |
+| T-35 | D | Huge, slow, or invalid key list | Size limit, timeout, and keep the last good keys for a limited time | `TestS09_BadKeyServerKeepsLastGoodKeys` | built |
+| T-36 | S | A key the issuer withdrew is trusted forever | Refresh on a schedule; drop keys that disappear; hard maximum age | `TestS09_RemovedKeyStopsWorking` | built |
+| T-37 | E | Tenant A's issuer signs tokens for tenant B | Keys belong to one tenant, chosen by the request's host and never by the token | `TestS13_TokenFromAnotherTenantRejected` | built |
 
 ### B4: gateway to Postgres and Redis
 
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
-| T-38 | I | A query forgets the tenant filter | Row-level security as a second layer; the gateway's role does not own the tables and cannot bypass it | `TestS13_RowSecurityBlocksUnscopedQuery` | planned |
-| T-39 | I | Tenant setting stays on a pooled connection and leaks into the next request | Set it only inside a transaction | `TestS13_TenantSettingDoesNotLeakAcrossPool` | planned |
+| T-38 | I | A query forgets the tenant filter | Row-level security as a second layer; the gateway's role does not own the tables and cannot bypass it | `TestS13_RowSecurityBlocksUnscopedQuery` | built |
+| T-39 | I | Tenant setting stays on a pooled connection and leaks into the next request | Set it only inside a transaction | `TestS13_TenantSettingDoesNotLeakAcrossPool` | built |
 | T-40 | E | Tenant A's API key works on tenant B's host | The key's tenant must match the host's tenant | `TestS13_KeyFromAnotherTenantRejected` | planned |
-| T-41 | T | Two tenants claim the same host | Unique host in the database as well as in the loader | `TestS13_HostBelongsToOneTenant` | planned |
-| T-42 | I | Stolen database reveals API keys | Store only SHA-256 of a 256-bit random key | `TestS10_OnlyHashIsStored` | planned |
+| T-41 | T | Two tenants claim the same host | Unique host in the database as well as in the loader | `TestS13_HostBelongsToOneTenant` | built |
+| T-42 | I | Stolen database reveals API keys | Store only SHA-256 of a 256-bit random key | `TestS10_OnlyHashIsStored` | built |
 | T-43 | T | SQL injection | Parameters only, through generated queries | `gosec` in CI, and code review | planned |
 | T-44 | T | Client names collide in Redis and share or dodge a limit | Keys built from fixed-length internal IDs, never caller text | `TestS14_CountersCannotCollide` | planned |
 
