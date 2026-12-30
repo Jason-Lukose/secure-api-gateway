@@ -1,4 +1,5 @@
-// Package store keeps tenants, routes, clients, and API key hashes in Postgres.
+// Package store keeps everything that must survive a restart in Postgres: tenants,
+// routes, clients, key hashes, webhooks, console users, the audit log, and counts.
 //
 // Tenants are kept apart twice (S-13): every query on a tenant's clients or keys
 // filters by tenant, and row-level security does the same inside the database in
@@ -22,14 +23,15 @@ import (
 )
 
 const (
-	appMaxConns   = 10 // the gateway: snapshot reloads and uncached key lookups
-	adminMaxConns = 2  // gatewayctl runs one command at a time
+	appMaxConns     = 10 // the gateway: snapshot reloads and uncached key lookups
+	adminMaxConns   = 2  // gatewayctl runs one command at a time
+	consoleMaxConns = 5
 )
 
 // errBadURL replaces the parser's error, which could quote the password.
 var errBadURL = errors.New("store: need a full Postgres URL with user, host, and database")
 
-// Store is the gateway's read-only view, connected as gateway_app.
+// Store is the gateway's view, connected as gateway_app.
 type Store struct{ pool *pgxpool.Pool }
 
 // Open connects as gateway_app and checks that the database answers.
@@ -82,9 +84,9 @@ func openPool(ctx context.Context, rawURL string, maxConns int32) (*pgxpool.Pool
 	return pool, nil
 }
 
-// inTenant runs fn in a transaction that row security limits to one tenant. This
-// is the only place the tenant is set, so it cannot outlive the transaction and
-// reach the next user of the pooled connection (T-39).
+// inTenant runs fn in a transaction that row security limits to one tenant.
+// SetTenant is local to the transaction, so the tenant cannot reach the next user
+// of the pooled connection (T-39).
 func inTenant(ctx context.Context, pool *pgxpool.Pool, tenant string, fn func(*db.Queries) error) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -116,10 +118,7 @@ func (s *Store) Snapshot(ctx context.Context) (*config.Snapshot, error) {
 			return fmt.Errorf("list issuers: %w", err)
 		}
 		for _, i := range issuers {
-			snap.Tenants[i.TenantID] = config.Tenant{ID: i.TenantID, Issuer: &config.Issuer{
-				URL: i.Url, JWKSURL: i.JwksUrl, Audience: i.Audience,
-				Algorithms: i.Algorithms, AllowPlainJWTType: i.AllowPlainJwtType,
-			}}
+			snap.Tenants[i.TenantID] = config.Tenant{ID: i.TenantID, Issuer: toIssuer(i)}
 		}
 		routes, err := q.ListRoutes(ctx)
 		if err != nil {
@@ -160,6 +159,13 @@ func (s *Store) APIKey(ctx context.Context, tenant, keyID string) (identity.KeyR
 	return rec, nil
 }
 
+func toIssuer(i db.Issuer) *config.Issuer {
+	return &config.Issuer{
+		URL: i.Url, JWKSURL: i.JwksUrl, Audience: i.Audience,
+		Algorithms: i.Algorithms, AllowPlainJWTType: i.AllowPlainJwtType,
+	}
+}
+
 func toRoute(r db.Route) config.Route {
 	// A bad URL gives nil, which config.CheckTenant refuses for this tenant only.
 	backend, _ := url.Parse(r.Backend)
@@ -173,6 +179,7 @@ func toRoute(r db.Route) config.Route {
 		RateLimit:    config.RateLimit{PerMinute: int(r.RatePerMinute), Burst: int(r.RateBurst)},
 		RedisDown:    config.RedisDown(r.RedisDown),
 		Backend:      backend,
+		HealthPath:   r.HealthPath,
 		MaxBodyBytes: r.MaxBodyBytes,
 		Timeouts: config.Timeouts{
 			Connect:      time.Duration(r.ConnectTimeoutNs),

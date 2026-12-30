@@ -315,7 +315,7 @@ func TestErrorsDoNotContainPasswords(t *testing.T) {
 		"host=127.0.0.1 password=" + secret + " sslmode=bogus",
 	} {
 		_, openErr := Open(ctx, u)
-		_, adminErr := OpenAdmin(ctx, u)
+		_, adminErr := OpenAdmin(ctx, u, "tester")
 		for _, err := range []error{openErr, adminErr, Migrate(ctx, u)} {
 			if err == nil {
 				t.Errorf("connected with a bad URL")

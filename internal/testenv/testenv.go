@@ -21,7 +21,7 @@ const (
 	defaultRedis    = "127.0.0.1:56379"
 )
 
-// Postgres returns a connection URL for one role: "owner", "admin", "app", or "worker".
+// Postgres returns a connection URL for one role: "owner", "admin", "app", "worker", or "console".
 func Postgres(t testing.TB, role string) string {
 	t.Helper()
 	addr := envOr("TEST_POSTGRES_ADDR", defaultPostgres)
@@ -56,6 +56,10 @@ func Tenant(t testing.TB) string {
 			"DELETE FROM api_keys WHERE tenant_id = $1",
 			"DELETE FROM clients WHERE tenant_id = $1",
 			"DELETE FROM routes WHERE tenant_id = $1",
+			"DELETE FROM tenant_hosts WHERE tenant_id = $1",
+			"DELETE FROM console_users WHERE tenant_id = $1", // and sessions
+			"DELETE FROM audit_log WHERE tenant_id = $1",
+			"DELETE FROM traffic_minutes WHERE tenant_id = $1",
 			"DELETE FROM issuers WHERE tenant_id = $1",
 			"DELETE FROM tenants WHERE id = $1",
 		} {

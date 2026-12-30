@@ -11,6 +11,63 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addTraffic = `-- name: AddTraffic :exec
+INSERT INTO traffic_minutes AS t (tenant_id, route_id, minute, requests, errors, refused, limited, latency)
+SELECT $1::text, ($2::text[])[n], ($3::timestamptz[])[n],
+       ($4::bigint[])[n], ($5::bigint[])[n], ($6::bigint[])[n], ($7::bigint[])[n],
+       ($8::bigint[])[(n - 1) * $9::int + 1 : n * $9::int]
+FROM generate_subscripts($2::text[], 1) AS n
+WHERE EXISTS (SELECT 1 FROM tenants WHERE id = $1::text)
+  AND (($2::text[])[n] = '_gateway'
+       OR EXISTS (SELECT 1 FROM routes WHERE routes.id = ($2::text[])[n] AND routes.tenant_id = $1::text))
+ORDER BY 3, 2
+ON CONFLICT (tenant_id, minute, route_id) DO UPDATE SET
+    requests = t.requests + EXCLUDED.requests,
+    errors   = t.errors   + EXCLUDED.errors,
+    refused  = t.refused  + EXCLUDED.refused,
+    limited  = t.limited  + EXCLUDED.limited,
+    latency  = ARRAY(SELECT t.latency[b] + EXCLUDED.latency[b] FROM generate_subscripts(t.latency, 1) AS b ORDER BY b)
+`
+
+type AddTrafficParams struct {
+	TenantID  string
+	Routes    []string
+	Minutes   []pgtype.Timestamptz
+	Requests  []int64
+	Errors    []int64
+	Refused   []int64
+	Limited   []int64
+	Latencies []int64
+	Buckets   int32
+}
+
+// One tenant's rows. latencies holds every row's buckets, one row after another.
+// Rows of routes that are gone are dropped, and all of them if the tenant is gone.
+// The order keeps two gateways from locking the same rows in opposite order.
+func (q *Queries) AddTraffic(ctx context.Context, arg AddTrafficParams) error {
+	_, err := q.db.Exec(ctx, addTraffic,
+		arg.TenantID,
+		arg.Routes,
+		arg.Minutes,
+		arg.Requests,
+		arg.Errors,
+		arg.Refused,
+		arg.Limited,
+		arg.Latencies,
+		arg.Buckets,
+	)
+	return err
+}
+
+const deleteHosts = `-- name: DeleteHosts :exec
+DELETE FROM tenant_hosts WHERE tenant_id = $1
+`
+
+func (q *Queries) DeleteHosts(ctx context.Context, tenantID string) error {
+	_, err := q.db.Exec(ctx, deleteHosts, tenantID)
+	return err
+}
+
 const deleteIssuer = `-- name: DeleteIssuer :exec
 DELETE FROM issuers WHERE tenant_id = $1
 `
@@ -27,6 +84,46 @@ DELETE FROM routes WHERE tenant_id = $1
 func (q *Queries) DeleteRoutes(ctx context.Context, tenantID string) error {
 	_, err := q.db.Exec(ctx, deleteRoutes, tenantID)
 	return err
+}
+
+const deleteUser = `-- name: DeleteUser :one
+DELETE FROM console_users WHERE tenant_id = $1 AND email = $2 RETURNING id, role
+`
+
+type DeleteUserParams struct {
+	TenantID string
+	Email    string
+}
+
+type DeleteUserRow struct {
+	ID   string
+	Role string
+}
+
+// The sessions go with it.
+func (q *Queries) DeleteUser(ctx context.Context, arg DeleteUserParams) (DeleteUserRow, error) {
+	row := q.db.QueryRow(ctx, deleteUser, arg.TenantID, arg.Email)
+	var i DeleteUserRow
+	err := row.Scan(&i.ID, &i.Role)
+	return i, err
+}
+
+const getIssuer = `-- name: GetIssuer :one
+SELECT tenant_id, url, jwks_url, audience, algorithms, allow_plain_jwt_type FROM issuers WHERE tenant_id = $1
+`
+
+func (q *Queries) GetIssuer(ctx context.Context, tenantID string) (Issuer, error) {
+	row := q.db.QueryRow(ctx, getIssuer, tenantID)
+	var i Issuer
+	err := row.Scan(
+		&i.TenantID,
+		&i.Url,
+		&i.JwksUrl,
+		&i.Audience,
+		&i.Algorithms,
+		&i.AllowPlainJwtType,
+	)
+	return i, err
 }
 
 const getKey = `-- name: GetKey :one
@@ -75,6 +172,20 @@ type InsertClientParams struct {
 
 func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) error {
 	_, err := q.db.Exec(ctx, insertClient, arg.TenantID, arg.ID)
+	return err
+}
+
+const insertHost = `-- name: InsertHost :exec
+INSERT INTO tenant_hosts (host, tenant_id) VALUES ($1, $2)
+`
+
+type InsertHostParams struct {
+	Host     string
+	TenantID string
+}
+
+func (q *Queries) InsertHost(ctx context.Context, arg InsertHostParams) error {
+	_, err := q.db.Exec(ctx, insertHost, arg.Host, arg.TenantID)
 	return err
 }
 
@@ -137,12 +248,37 @@ func (q *Queries) InsertKey(ctx context.Context, arg InsertKeyParams) error {
 	return err
 }
 
+const insertOperatorAudit = `-- name: InsertOperatorAudit :exec
+INSERT INTO audit_log (tenant_id, actor, action, target, details, request_id)
+VALUES ($1, 'operator:' || $2::text, $3, $4, $5, '')
+`
+
+type InsertOperatorAuditParams struct {
+	TenantID string
+	Operator string
+	Action   string
+	Target   string
+	Details  []byte
+}
+
+// operator is a bare name: only this query and the console's write actors.
+func (q *Queries) InsertOperatorAudit(ctx context.Context, arg InsertOperatorAuditParams) error {
+	_, err := q.db.Exec(ctx, insertOperatorAudit,
+		arg.TenantID,
+		arg.Operator,
+		arg.Action,
+		arg.Target,
+		arg.Details,
+	)
+	return err
+}
+
 const insertRoute = `-- name: InsertRoute :exec
 INSERT INTO routes (
     id, tenant_id, host, path_prefix, policy, scopes, rate_per_minute, rate_burst,
     redis_down, backend, max_body_bytes, connect_timeout_ns, first_byte_timeout_ns,
-    response_idle_timeout_ns, total_timeout_ns
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    response_idle_timeout_ns, total_timeout_ns, health_path
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 `
 
 type InsertRouteParams struct {
@@ -161,6 +297,7 @@ type InsertRouteParams struct {
 	FirstByteTimeoutNs    int64
 	ResponseIdleTimeoutNs int64
 	TotalTimeoutNs        int64
+	HealthPath            string
 }
 
 func (q *Queries) InsertRoute(ctx context.Context, arg InsertRouteParams) error {
@@ -180,16 +317,43 @@ func (q *Queries) InsertRoute(ctx context.Context, arg InsertRouteParams) error 
 		arg.FirstByteTimeoutNs,
 		arg.ResponseIdleTimeoutNs,
 		arg.TotalTimeoutNs,
+		arg.HealthPath,
 	)
 	return err
 }
 
-const insertTenant = `-- name: InsertTenant :exec
+const insertTenant = `-- name: InsertTenant :execrows
 INSERT INTO tenants (id) VALUES ($1) ON CONFLICT (id) DO NOTHING
 `
 
-func (q *Queries) InsertTenant(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, insertTenant, id)
+func (q *Queries) InsertTenant(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, insertTenant, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertUser = `-- name: InsertUser :exec
+INSERT INTO console_users (tenant_id, id, issuer, email, role) VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertUserParams struct {
+	TenantID string
+	ID       string
+	Issuer   string
+	Email    string
+	Role     string
+}
+
+func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
+	_, err := q.db.Exec(ctx, insertUser,
+		arg.TenantID,
+		arg.ID,
+		arg.Issuer,
+		arg.Email,
+		arg.Role,
+	)
 	return err
 }
 
@@ -258,7 +422,7 @@ func (q *Queries) ListKeys(ctx context.Context, tenantID string) ([]ApiKey, erro
 }
 
 const listRoutes = `-- name: ListRoutes :many
-SELECT id, tenant_id, host, path_prefix, policy, scopes, rate_per_minute, rate_burst, redis_down, backend, max_body_bytes, connect_timeout_ns, first_byte_timeout_ns, response_idle_timeout_ns, total_timeout_ns FROM routes ORDER BY host, path_prefix
+SELECT id, tenant_id, host, path_prefix, policy, scopes, rate_per_minute, rate_burst, redis_down, backend, max_body_bytes, connect_timeout_ns, first_byte_timeout_ns, response_idle_timeout_ns, total_timeout_ns, health_path FROM routes ORDER BY host, path_prefix
 `
 
 func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
@@ -286,6 +450,7 @@ func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
 			&i.FirstByteTimeoutNs,
 			&i.ResponseIdleTimeoutNs,
 			&i.TotalTimeoutNs,
+			&i.HealthPath,
 		); err != nil {
 			return nil, err
 		}
@@ -298,12 +463,9 @@ func (q *Queries) ListRoutes(ctx context.Context) ([]Route, error) {
 }
 
 const listTenants = `-- name: ListTenants :many
-
 SELECT id FROM tenants ORDER BY id
 `
 
-// The three List queries read every tenant on purpose: the gateway needs them
-// all to route a request. See the policies in the migration.
 func (q *Queries) ListTenants(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, listTenants)
 	if err != nil {
@@ -334,6 +496,86 @@ func (q *Queries) LockApply(ctx context.Context) error {
 	return err
 }
 
+const lockKey = `-- name: LockKey :one
+SELECT client_id, scopes, expires_at, revoked_at FROM api_keys WHERE tenant_id = $1 AND id = $2
+FOR NO KEY UPDATE
+`
+
+type LockKeyParams struct {
+	TenantID string
+	ID       string
+}
+
+type LockKeyRow struct {
+	ClientID  string
+	Scopes    []string
+	ExpiresAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) (LockKeyRow, error) {
+	row := q.db.QueryRow(ctx, lockKey, arg.TenantID, arg.ID)
+	var i LockKeyRow
+	err := row.Scan(
+		&i.ClientID,
+		&i.Scopes,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const lockRoutes = `-- name: LockRoutes :exec
+
+SELECT pg_advisory_xact_lock(hashtextextended('gateway.routes:' || $1::text, 0))
+`
+
+// The three List queries read every tenant on purpose: the gateway needs them
+// all to route a request. See the policies in the migration.
+// Makes changes to one tenant's routes, in the console and by Apply, run one after
+// another, so that each is checked against the routes that are really there.
+func (q *Queries) LockRoutes(ctx context.Context, tenantID string) error {
+	_, err := q.db.Exec(ctx, lockRoutes, tenantID)
+	return err
+}
+
+const lockUser = `-- name: LockUser :one
+SELECT id, role FROM console_users WHERE tenant_id = $1 AND email = $2
+FOR NO KEY UPDATE
+`
+
+type LockUserParams struct {
+	TenantID string
+	Email    string
+}
+
+type LockUserRow struct {
+	ID   string
+	Role string
+}
+
+func (q *Queries) LockUser(ctx context.Context, arg LockUserParams) (LockUserRow, error) {
+	row := q.db.QueryRow(ctx, lockUser, arg.TenantID, arg.Email)
+	var i LockUserRow
+	err := row.Scan(&i.ID, &i.Role)
+	return i, err
+}
+
+const purgeTraffic = `-- name: PurgeTraffic :execrows
+DELETE FROM traffic_minutes
+WHERE minute < statement_timestamp() - make_interval(secs => $1::float8)
+  AND minute < (SELECT min(minute) FROM traffic_minutes) + interval '1 hour'
+`
+
+// The oldest hour, so that a backlog cannot exceed the statement timeout.
+func (q *Queries) PurgeTraffic(ctx context.Context, keepSeconds float64) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeTraffic, keepSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeKey = `-- name: RevokeKey :execrows
 UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE tenant_id = $1 AND id = $2
 `
@@ -360,4 +602,84 @@ SELECT set_config('app.tenant_id', $1::text, true)
 func (q *Queries) SetTenant(ctx context.Context, tenantID string) error {
 	_, err := q.db.Exec(ctx, setTenant, tenantID)
 	return err
+}
+
+const setUserRole = `-- name: SetUserRole :exec
+UPDATE console_users SET role = $3 WHERE tenant_id = $1 AND id = $2
+`
+
+type SetUserRoleParams struct {
+	TenantID string
+	ID       string
+	Role     string
+}
+
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) error {
+	_, err := q.db.Exec(ctx, setUserRole, arg.TenantID, arg.ID, arg.Role)
+	return err
+}
+
+const tenantHosts = `-- name: TenantHosts :many
+SELECT host FROM tenant_hosts WHERE tenant_id = $1 ORDER BY host
+`
+
+func (q *Queries) TenantHosts(ctx context.Context, tenantID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, tenantHosts, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		items = append(items, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tenantRoutes = `-- name: TenantRoutes :many
+SELECT id, tenant_id, host, path_prefix, policy, scopes, rate_per_minute, rate_burst, redis_down, backend, max_body_bytes, connect_timeout_ns, first_byte_timeout_ns, response_idle_timeout_ns, total_timeout_ns, health_path FROM routes WHERE tenant_id = $1 ORDER BY id
+`
+
+func (q *Queries) TenantRoutes(ctx context.Context, tenantID string) ([]Route, error) {
+	rows, err := q.db.Query(ctx, tenantRoutes, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Route
+	for rows.Next() {
+		var i Route
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Host,
+			&i.PathPrefix,
+			&i.Policy,
+			&i.Scopes,
+			&i.RatePerMinute,
+			&i.RateBurst,
+			&i.RedisDown,
+			&i.Backend,
+			&i.MaxBodyBytes,
+			&i.ConnectTimeoutNs,
+			&i.FirstByteTimeoutNs,
+			&i.ResponseIdleTimeoutNs,
+			&i.TotalTimeoutNs,
+			&i.HealthPath,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -154,52 +154,75 @@ func (w webhooks) SetEnabled(ctx context.Context, tenant, client, id string, ena
 	return out, nil
 }
 
-// enable first fails what a disable left pending, one transaction a batch, and
-// turns the endpoint on only in the transaction that finds nothing left. So no
-// old delivery revives, however large the backlog.
 func (w webhooks) enable(ctx context.Context, tenant, client, id string) (webhook.Endpoint, error) {
-	for {
-		var (
-			out    webhook.Endpoint
-			done   bool
-			failed int64
-		)
-		err := w.run(ctx, "enable endpoint", tenant, func(q *db.Queries) error {
-			if err := q.ShareClient(ctx, db.ShareClientParams{TenantID: tenant, ClientID: client}); err != nil {
-				return err
+	var out webhook.Endpoint
+	err := untilEnabled(ctx, func() (done bool, failed int64, err error) {
+		err = w.run(ctx, "enable endpoint", tenant, func(q *db.Queries) error {
+			row, err := lockToEnable(ctx, q, tenant, client, id)
+			if errors.Is(err, webhook.ErrNoClient) { // switched off by the operator or the company
+				return webhook.ErrEndpointDisabled
 			}
-			row, err := q.LockEndpoint(ctx, db.LockEndpointParams{TenantID: tenant, ClientID: client, ID: id})
 			if err != nil {
 				return err
 			}
-			if err := checkClient(ctx, q, tenant, client); errors.Is(err, webhook.ErrNoClient) {
-				return webhook.ErrEndpointDisabled // switched off by the operator
-			} else if err != nil {
+			if webhook.DisabledReason(row.DisabledReason.String) == webhook.DisabledByCompany {
+				return webhook.ErrEndpointDisabled // only the company can undo it (T-79)
+			}
+			if done, failed, err = enableStep(ctx, q, row); err != nil || !done {
 				return err
 			}
-			if row.DisabledReason.Valid {
-				if failed, err = failPending(ctx, q, tenant, id, failBatch); err != nil {
-					return err
-				}
-				left, err := q.HasPending(ctx, db.HasPendingParams{TenantID: tenant, EndpointID: id})
-				if err != nil || left {
-					return err // commit this batch and come back
-				}
-			}
-			if err := q.EnableEndpoint(ctx, db.EnableEndpointParams{TenantID: tenant, ClientID: client, ID: id}); err != nil {
-				return err
-			}
-			done = true
 			out, err = getEndpoint(ctx, q, tenant, client, id)
 			return err
 		})
+		return done, failed, err
+	})
+	if err != nil {
+		return webhook.Endpoint{}, err
+	}
+	return out, nil
+}
+
+// lockToEnable locks an endpoint, and its client against being switched off. It
+// returns ErrNoClient if the client is off.
+func lockToEnable(ctx context.Context, q *db.Queries, tenant, client, id string) (db.WebhookEndpoint, error) {
+	if err := q.ShareClient(ctx, db.ShareClientParams{TenantID: tenant, ClientID: client}); err != nil {
+		return db.WebhookEndpoint{}, err
+	}
+	row, err := q.LockEndpoint(ctx, db.LockEndpointParams{TenantID: tenant, ClientID: client, ID: id})
+	if err != nil {
+		return db.WebhookEndpoint{}, err
+	}
+	return row, checkClient(ctx, q, tenant, client)
+}
+
+// enableStep fails a batch of what a disable left pending. It turns the endpoint
+// on, and returns done, only when it finds nothing left. So no old delivery
+// revives, however large the backlog. Call it again in a new transaction until done.
+func enableStep(ctx context.Context, q *db.Queries, row db.WebhookEndpoint) (done bool, failed int64, err error) {
+	if row.DisabledReason.Valid {
+		if failed, err = failPending(ctx, q, row.TenantID, row.ID, failBatch); err != nil {
+			return false, 0, err
+		}
+		left, err := q.HasPending(ctx, db.HasPendingParams{TenantID: row.TenantID, EndpointID: row.ID})
+		if err != nil || left {
+			return false, failed, err // commit this batch and come back
+		}
+	}
+	err = q.EnableEndpoint(ctx, db.EnableEndpointParams{TenantID: row.TenantID, ClientID: row.ClientID, ID: row.ID})
+	return err == nil, failed, err
+}
+
+// untilEnabled repeats step, one transaction each, until it is done.
+func untilEnabled(ctx context.Context, step func() (done bool, failed int64, err error)) error {
+	for {
+		done, failed, err := step()
 		switch {
 		case ctx.Err() != nil && (err != nil || !done):
-			return webhook.Endpoint{}, fmt.Errorf("store: enable endpoint: %w", ctx.Err())
+			return fmt.Errorf("store: enable endpoint: %w", ctx.Err())
 		case err != nil:
-			return webhook.Endpoint{}, err
+			return err
 		case done:
-			return out, nil
+			return nil
 		}
 		if failed == 0 { // what is left is locked by someone else
 			select {
@@ -320,28 +343,34 @@ func (w webhooks) Delivery(ctx context.Context, tenant, client, id string) (webh
 		attempts []webhook.Attempt
 	)
 	err := w.run(ctx, "get delivery", tenant, func(q *db.Queries) error {
-		row, err := q.GetDelivery(ctx, db.GetDeliveryParams{TenantID: tenant, ClientID: client, ID: id})
-		if err != nil {
-			return err
-		}
-		out = toDelivery(row.WebhookDelivery, row.EventType)
-		rows, err := q.ListAttempts(ctx, db.ListAttemptsParams{TenantID: tenant, ClientID: client, DeliveryID: id})
-		if err != nil {
-			return err
-		}
-		for _, a := range rows {
-			attempts = append(attempts, webhook.Attempt{
-				Number: int(a.Number), Replay: a.Replay, StartedAt: toTime(a.StartedAt),
-				Finished: a.DurationMs.Valid, Duration: time.Duration(a.DurationMs.Int32) * time.Millisecond,
-				StatusCode: int(a.StatusCode.Int32), Outcome: webhook.Outcome(a.Error.String),
-			})
-		}
-		return nil
+		var err error
+		out, attempts, err = getDelivery(ctx, q, tenant, client, id)
+		return err
 	})
 	if err != nil {
 		return webhook.Delivery{}, nil, err
 	}
 	return out, attempts, nil
+}
+
+func getDelivery(ctx context.Context, q *db.Queries, tenant, client, id string) (webhook.Delivery, []webhook.Attempt, error) {
+	row, err := q.GetDelivery(ctx, db.GetDeliveryParams{TenantID: tenant, ClientID: client, ID: id})
+	if err != nil {
+		return webhook.Delivery{}, nil, err
+	}
+	rows, err := q.ListAttempts(ctx, db.ListAttemptsParams{TenantID: tenant, ClientID: client, DeliveryID: id})
+	if err != nil {
+		return webhook.Delivery{}, nil, err
+	}
+	var attempts []webhook.Attempt
+	for _, a := range rows {
+		attempts = append(attempts, webhook.Attempt{
+			Number: int(a.Number), Replay: a.Replay, StartedAt: toTime(a.StartedAt),
+			Finished: a.DurationMs.Valid, Duration: time.Duration(a.DurationMs.Int32) * time.Millisecond,
+			StatusCode: int(a.StatusCode.Int32), Outcome: webhook.Outcome(a.Error.String),
+		})
+	}
+	return toDelivery(row.WebhookDelivery, row.EventType), attempts, nil
 }
 
 func (w webhooks) Deliveries(ctx context.Context, tenant, client string, f webhook.DeliveryFilter, p webhook.Page) ([]webhook.Delivery, error) {
@@ -370,39 +399,44 @@ func (w webhooks) Deliveries(ctx context.Context, tenant, client string, f webho
 func (w webhooks) Replay(ctx context.Context, tenant, client, id string) (webhook.Delivery, error) {
 	var out webhook.Delivery
 	err := w.run(ctx, "replay", tenant, func(q *db.Queries) error {
-		key := db.GetDeliveryParams{TenantID: tenant, ClientID: client, ID: id}
-		row, err := q.GetDelivery(ctx, key)
-		if err != nil {
-			return err
-		}
-		// Endpoint first, then delivery: the lock order.
-		disabled, err := q.ShareEndpoint(ctx, db.ShareEndpointParams{TenantID: tenant, ClientID: client, ID: row.WebhookDelivery.EndpointID})
-		if err != nil {
-			return err
-		}
-		d, err := q.LockDelivery(ctx, db.LockDeliveryParams(key))
-		if err != nil {
-			return err
-		}
-		switch {
-		case webhook.State(d.State) == webhook.Pending:
-			return webhook.ErrStillPending
-		case disabled.Valid:
-			return webhook.ErrEndpointDisabled
-		case d.Running: // failed by a disable, but its request has not ended yet
-			return webhook.ErrStillPending
-		}
-		if err := q.ReplayDelivery(ctx, db.ReplayDeliveryParams(key)); err != nil {
-			return err
-		}
-		row, err = q.GetDelivery(ctx, key)
-		out = toDelivery(row.WebhookDelivery, row.EventType)
+		var err error
+		out, err = replay(ctx, q, tenant, client, id)
 		return err
 	})
 	if err != nil {
 		return webhook.Delivery{}, err
 	}
 	return out, nil
+}
+
+func replay(ctx context.Context, q *db.Queries, tenant, client, id string) (webhook.Delivery, error) {
+	key := db.GetDeliveryParams{TenantID: tenant, ClientID: client, ID: id}
+	row, err := q.GetDelivery(ctx, key)
+	if err != nil {
+		return webhook.Delivery{}, err
+	}
+	// Endpoint first, then delivery: the lock order.
+	disabled, err := q.ShareEndpoint(ctx, db.ShareEndpointParams{TenantID: tenant, ClientID: client, ID: row.WebhookDelivery.EndpointID})
+	if err != nil {
+		return webhook.Delivery{}, err
+	}
+	d, err := q.LockDelivery(ctx, db.LockDeliveryParams(key))
+	if err != nil {
+		return webhook.Delivery{}, err
+	}
+	switch {
+	case webhook.State(d.State) == webhook.Pending:
+		return webhook.Delivery{}, webhook.ErrStillPending
+	case disabled.Valid:
+		return webhook.Delivery{}, webhook.ErrEndpointDisabled
+	case d.Running: // failed by a disable, but its request has not ended yet
+		return webhook.Delivery{}, webhook.ErrStillPending
+	}
+	if err := q.ReplayDelivery(ctx, db.ReplayDeliveryParams(key)); err != nil {
+		return webhook.Delivery{}, err
+	}
+	row, err = q.GetDelivery(ctx, key)
+	return toDelivery(row.WebhookDelivery, row.EventType), err
 }
 
 // checkClient returns ErrNoClient for a client that is unknown or switched off.
@@ -456,14 +490,19 @@ func toEndpoints(ctx context.Context, q *db.Queries, tenant, client string, rows
 	}
 	var out []webhook.Endpoint
 	for _, r := range rows {
-		out = append(out, webhook.Endpoint{
-			Tenant: r.TenantID, ID: r.ID, ClientID: r.ClientID, URL: r.Url,
-			EventTypes: nilIfEmpty(r.EventTypes), Disabled: webhook.DisabledReason(r.DisabledReason.String),
-			FailingSince: toTime(r.FailingSince), CreatedAt: toTime(r.CreatedAt),
-			Secrets: byEndpoint[r.ID],
-		})
+		e := toEndpoint(r)
+		e.Secrets = byEndpoint[r.ID]
+		out = append(out, e)
 	}
 	return out, nil
+}
+
+func toEndpoint(r db.WebhookEndpoint) webhook.Endpoint {
+	return webhook.Endpoint{
+		Tenant: r.TenantID, ID: r.ID, ClientID: r.ClientID, URL: r.Url,
+		EventTypes: nilIfEmpty(r.EventTypes), Disabled: webhook.DisabledReason(r.DisabledReason.String),
+		FailingSince: toTime(r.FailingSince), CreatedAt: toTime(r.CreatedAt),
+	}
 }
 
 func insertSecret(ctx context.Context, q *db.Queries, tenant, endpoint string, s webhook.Secret) error {

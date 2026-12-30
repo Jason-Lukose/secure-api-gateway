@@ -19,11 +19,40 @@ type ApiKey struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type AuditLog struct {
+	ID        int64
+	TenantID  string
+	At        pgtype.Timestamptz
+	Actor     string
+	Action    string
+	Target    string
+	Details   []byte
+	RequestID string
+}
+
 type Client struct {
 	TenantID   string
 	ID         string
 	CreatedAt  pgtype.Timestamptz
 	DisabledAt pgtype.Timestamptz
+}
+
+type ConsoleSession struct {
+	Hash       []byte
+	TenantID   string
+	UserID     string
+	CreatedAt  pgtype.Timestamptz
+	LastSeenAt pgtype.Timestamptz
+}
+
+type ConsoleUser struct {
+	TenantID  string
+	ID        string
+	Issuer    string
+	Subject   pgtype.Text
+	Email     string
+	Role      string
+	CreatedAt pgtype.Timestamptz
 }
 
 type Issuer struct {
@@ -51,10 +80,27 @@ type Route struct {
 	FirstByteTimeoutNs    int64
 	ResponseIdleTimeoutNs int64
 	TotalTimeoutNs        int64
+	HealthPath            string
 }
 
 type Tenant struct {
 	ID string
+}
+
+type TenantHost struct {
+	Host     string
+	TenantID string
+}
+
+type TrafficMinute struct {
+	TenantID string
+	RouteID  string
+	Minute   pgtype.Timestamptz
+	Requests int64
+	Errors   int64
+	Refused  int64
+	Limited  int64
+	Latency  []int64
 }
 
 type WebhookAttempt struct {

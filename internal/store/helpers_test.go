@@ -39,7 +39,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	a, err := OpenAdmin(ctx, testenv.Postgres(t, "admin"))
+	a, err := OpenAdmin(ctx, testenv.Postgres(t, "admin"), "tester")
 	if err != nil {
 		t.Fatal(err)
 	}

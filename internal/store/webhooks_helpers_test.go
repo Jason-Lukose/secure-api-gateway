@@ -56,7 +56,7 @@ func newHooks(t *testing.T) *hooks {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	a, err := OpenAdmin(ctx, h.url(t, "admin"))
+	a, err := OpenAdmin(ctx, h.url(t, "admin"), "tester")
 	if err != nil {
 		t.Fatal(err)
 	}

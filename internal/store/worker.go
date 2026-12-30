@@ -17,6 +17,7 @@ import (
 const (
 	workerMaxConns = 10
 	purgeBatch     = 500
+	keepTraffic    = 30 * 24 * time.Hour // the worker's policy allows no less
 )
 
 // WorkerStore is the delivery worker's view, connected as gateway_worker. It
@@ -195,7 +196,8 @@ func (w *WorkerStore) Finish(ctx context.Context, j webhook.Job, r webhook.Resul
 	return nil
 }
 
-// Purge implements webhook.Queue.
+// Purge implements webhook.Queue. It also deletes traffic counts older than 30
+// days, whatever keep is: this is the one program that is always running (T-80).
 func (w *WorkerStore) Purge(ctx context.Context, keep time.Duration) error {
 	if keep <= 0 {
 		return fmt.Errorf("store: purge: keep must be positive, not %s", keep)
@@ -216,7 +218,16 @@ func (w *WorkerStore) Purge(ctx context.Context, keep time.Duration) error {
 	if err := w.purging(ctx, func(q *db.Queries) error { return q.PurgeSecrets(ctx) }); err != nil {
 		return fmt.Errorf("store: purge secrets: %w", err)
 	}
-	return nil
+	q := db.New(w.pool)
+	for {
+		n, err := q.PurgeTraffic(ctx, keepTraffic.Seconds())
+		if err != nil {
+			return fmt.Errorf("store: purge traffic: %w", err)
+		}
+		if n == 0 {
+			return nil
+		}
+	}
 }
 
 // purging runs one batch in a transaction that no endpoint delete overlaps.

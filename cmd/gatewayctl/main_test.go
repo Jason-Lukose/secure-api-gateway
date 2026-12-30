@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/apikey"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/console"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/testenv"
 )
@@ -98,9 +99,61 @@ func TestBadArguments(t *testing.T) {
 		{}, {"nope", "-tenant", "acme"}, {"key-create", "-client", "c"},
 		{"key-create", "-tenant", "acme", "-client", "c", "-scopes", ""},
 		{"key-create", "-tenant", "acme", "-client", "c", "-scopes", "a", "-expires", "-1h"},
+		{"user-invite", "-tenant", "acme", "-email", "a@b.test", "-role", "admin"},
+		{"user-invite", "-tenant", "acme", "-email", "a@b.test", "-role", "admin", "-issuer", "idp"},
+		{"user-invite", "-tenant", "acme", "-email", "a@b.test", "-role", "owner", "-issuer", "https://idp.test"},
+		{"user-invite", "-tenant", "acme", "-email", "A <a@b.test>", "-role", "admin", "-issuer", "https://idp.test"},
+		{"user-role", "-tenant", "acme", "-email", "a@b.test"},
+		{"user-remove", "-tenant", "acme"},
 	} {
 		if _, _, err := ctl(t, args...); err == nil {
 			t.Errorf("%v: accepted", args)
 		}
+	}
+}
+
+func TestS12_OperatorManagesUsers(t *testing.T) {
+	_, _, err := ctl(t, "migrate")
+	must(t, err)
+	tenant := testenv.Tenant(t)
+	_, _, err = ctl(t, "apply", "-f", routeFile(t, tenant, "/a"))
+	must(t, err)
+	email := tenant + "@people.test"
+	_, logs, err := ctl(t, "user-invite", "-tenant", tenant, "-email", email, "-role", "admin", "-issuer", "https://idp.test")
+	must(t, err)
+	if !strings.Contains(logs, email) || !strings.Contains(logs, `"actor"`) {
+		t.Errorf("log: %s", logs)
+	}
+	st, err := store.OpenConsole(t.Context(), testenv.Postgres(t, "console"))
+	must(t, err)
+	defer st.Close()
+	session := [32]byte{}
+	copy(session[:], tenant)
+	p, err := st.SignIn(t.Context(), console.Login{Issuer: "https://idp.test", Subject: tenant, Email: email}, session)
+	must(t, err)
+	if p.Tenant != tenant || p.Role != console.Admin {
+		t.Errorf("signed in as %+v", p)
+	}
+	_, _, err = ctl(t, "user-role", "-tenant", tenant, "-email", email, "-role", "viewer")
+	must(t, err)
+	if p, err = st.Session(t.Context(), session); err != nil || p.Role != console.Viewer {
+		t.Errorf("after user-role: %+v, %v", p, err)
+	}
+	_, _, err = ctl(t, "user-remove", "-tenant", tenant, "-email", email)
+	must(t, err)
+	if _, err = st.Session(t.Context(), session); err == nil {
+		t.Error("the session of a removed user still works")
+	}
+	entries, err := st.Audit(t.Context(), tenant, 0, 10)
+	must(t, err)
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Action)
+		if !strings.HasPrefix(e.Actor, "operator:") || e.Actor == "operator:" {
+			t.Errorf("actor %q", e.Actor)
+		}
+	}
+	if strings.Join(got, " ") != "user.remove user.role user.invite config.apply" {
+		t.Errorf("audit log: %v", got)
 	}
 }
