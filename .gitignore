@@ -1,0 +1,18 @@
+# Private planning notes: covers other projects, never publish
+PROJECT_REQUIREMENTS.md
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+
+# Build and run output
+/bin/
+/tmp/
+*.test
+*.out
+*.pid
+.DS_Store
