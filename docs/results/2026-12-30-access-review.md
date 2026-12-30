@@ -28,9 +28,9 @@ Two AI review agents attacked the `access` branch without seeing the author's re
 | Stored routes skipped the route file's rules | Apply the same rules | Same test |
 | No test noticed if the connection cap or route reload was unplugged | Test the real program | `TestS02_RunningGatewayReloadsRoutesAndCapsConnections` |
 | Every caller waited 2 seconds while Postgres hung | After one timeout, refuse at once for a second | `TestS16_StalledLookupDoesNotHoldEveryCaller` |
-| A benchmark with only failures still printed a latency | It now fails | Checked by reading |
+| A benchmark with only failures still printed a latency | It now fails | Ran it on results with a failed run: exits 1 |
 | `gatewayctl apply` ignored `limits` silently | It refuses them; the cap is `GATEWAY_MAX_CONNECTIONS` | Cap: the process test above |
-| `make down` could stop other programs | Stop only recorded process IDs with our program names | Checked by reading |
+| `make down` could stop other programs | Stop only recorded process IDs with our program names | Ran it with a leftover and a lookalike: only the leftover stopped |
 | A revoked key could be made active again | Database trigger | `TestS10_RevocationIsFinal` |
 | Generated queries could differ from their source | `sqlc diff` in `make lint` | `make lint` |
 | A failing security test could have deleted local data | It runs in transactions that are rolled back | Checked by reading |
