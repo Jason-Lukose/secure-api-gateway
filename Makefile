@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -30,7 +30,7 @@ lint: ## Check formatting and run static analysis
 	$(TOOL) golangci-lint run
 
 test: ## Run all tests with the race detector
-	go test -race ./...
+	go test -race $(TESTFLAGS) ./...
 
 vuln: ## Check dependencies for known vulnerabilities
 	$(TOOL) govulncheck ./...
@@ -41,3 +41,10 @@ secrets: ## Scan files and history for secrets
 
 bench: ## Measure added latency (needs k6; RATE, DURATION, RUNS can be set)
 	./bench/run.sh
+
+fuzz: ## Fuzz the router for 30 seconds
+	go test -run '^$$' -fuzz=FuzzMatch -fuzztime=30s ./internal/router
+
+acceptance: ## Run every Milestone 1 check except the benchmark
+	$(MAKE) -j lint test vuln secrets smoke TESTFLAGS=-count=1
+	$(MAKE) fuzz
