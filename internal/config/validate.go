@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"net/url"
@@ -26,18 +27,7 @@ const (
 // build applies defaults and checks every rule, recording problems in p.
 func (p *problems) build(file fileConfig) *Snapshot {
 	p.checkListen(file.Listen)
-
-	l := file.Limits
-	snap := &Snapshot{
-		Listen: file.Listen,
-		Limits: Limits{
-			ReadHeaderTimeout: p.duration("limits.read_header_timeout", l.ReadHeaderTimeout, 5*time.Second),
-			IdleTimeout:       p.duration("limits.idle_timeout", l.IdleTimeout, 60*time.Second),
-			BodyIdleTimeout:   p.duration("limits.body_idle_timeout", l.BodyIdleTimeout, 10*time.Second),
-			MaxHeaderBytes:    int(p.number("limits.max_header_bytes", l.MaxHeaderBytes, 16384, strconv.IntSize)),
-			MaxHeaderCount:    int(p.number("limits.max_header_count", l.MaxHeaderCount, 100, strconv.IntSize)),
-		},
-	}
+	snap := &Snapshot{Listen: file.Listen, Limits: p.limits(file.Limits), Tenants: p.tenants(file.Tenants)}
 
 	if len(file.Routes) == 0 {
 		p.add("routes: at least one route is required")
@@ -55,6 +45,13 @@ func (p *problems) build(file fileConfig) *Snapshot {
 			p.add("%sid: used by more than one route", name)
 		}
 		ids[route.ID] = true
+
+		if _, ok := snap.Tenants[route.Tenant]; !ok && route.Tenant != "" {
+			if len(file.Tenants) > 0 {
+				p.add("%stenant: %q is not in the tenants list", name, route.Tenant)
+			}
+			snap.Tenants[route.Tenant] = Tenant{ID: route.Tenant}
+		}
 
 		// Invalid hosts and paths come back empty and were already reported.
 		if route.Host == "" {
@@ -77,6 +74,30 @@ func (p *problems) build(file fileConfig) *Snapshot {
 	return snap
 }
 
+func (p *problems) limits(l fileLimits) Limits {
+	return Limits{
+		ReadHeaderTimeout: p.duration("limits.read_header_timeout", l.ReadHeaderTimeout, 5*time.Second),
+		IdleTimeout:       p.duration("limits.idle_timeout", l.IdleTimeout, 60*time.Second),
+		BodyIdleTimeout:   p.duration("limits.body_idle_timeout", l.BodyIdleTimeout, 10*time.Second),
+		MaxHeaderBytes:    int(p.number("limits.max_header_bytes", l.MaxHeaderBytes, 16384, strconv.IntSize)),
+		MaxHeaderCount:    int(p.number("limits.max_header_count", l.MaxHeaderCount, 100, strconv.IntSize)),
+		MaxConnections:    int(p.number("limits.max_connections", l.MaxConnections, 10000, 31)),
+	}
+}
+
+// DefaultLimits returns the listener limits used when none are configured.
+func DefaultLimits() Limits {
+	var p problems
+	return p.limits(fileLimits{})
+}
+
+// CheckListen rejects an address that other machines could reach.
+func CheckListen(addr string) error {
+	var p problems
+	p.checkListen(addr)
+	return errors.Join(p...)
+}
+
 func (p *problems) route(name string, fr fileRoute) Route {
 	p.checkName(name+"id", fr.ID)
 	p.checkName(name+"tenant", fr.Tenant)
@@ -84,10 +105,27 @@ func (p *problems) route(name string, fr fileRoute) Route {
 	// Deny by default (S-11): only a policy we know, spelled exactly, passes.
 	switch Policy(fr.Policy) {
 	case PolicyPublic:
+		if len(fr.Scopes) > 0 {
+			p.add("%sscopes: a public route cannot require scopes", name)
+		}
+	case PolicyProtected:
+		if len(fr.Scopes) == 0 {
+			p.add("%sscopes: a protected route must list at least one scope", name)
+		}
 	case "":
-		p.add("%spolicy: missing; every route must declare who may call it (deny by default, S-11). Use %q to allow anonymous callers", name, PolicyPublic)
+		p.add("%spolicy: missing; every route must declare who may call it (deny by default, S-11). Use %q or %q", name, PolicyProtected, PolicyPublic)
 	default:
-		p.add("%spolicy: unknown policy %q (deny by default, S-11). The only supported policy is %q", name, fr.Policy, PolicyPublic)
+		p.add("%spolicy: unknown policy %q (deny by default, S-11). Use %q or %q", name, fr.Policy, PolicyProtected, PolicyPublic)
+	}
+
+	p.checkScopes(name+"scopes", fr.Scopes)
+	redisDown := RedisDown(fr.RedisDown)
+	switch redisDown {
+	case "":
+		redisDown = RedisDownAuto
+	case RedisDownAuto, RedisDownStrict, RedisDownLocal:
+	default:
+		p.add("%sredis_down: %q must be auto, strict, or local", name, fr.RedisDown)
 	}
 
 	t := fr.Timeouts
@@ -105,11 +143,17 @@ func (p *problems) route(name string, fr fileRoute) Route {
 	}
 
 	return Route{
-		ID:           fr.ID,
-		Tenant:       fr.Tenant,
-		Host:         p.host(name+"host", fr.Host),
-		PathPrefix:   p.pathPrefix(name+"path_prefix", fr.PathPrefix),
-		Policy:       Policy(fr.Policy),
+		ID:         fr.ID,
+		Tenant:     fr.Tenant,
+		Host:       p.host(name+"host", fr.Host),
+		PathPrefix: p.pathPrefix(name+"path_prefix", fr.PathPrefix),
+		Policy:     Policy(fr.Policy),
+		Scopes:     fr.Scopes,
+		RateLimit: RateLimit{
+			PerMinute: int(p.number(name+"rate_limit.per_minute", fr.RateLimit.PerMinute, 600, 31)),
+			Burst:     int(p.number(name+"rate_limit.burst", fr.RateLimit.Burst, 60, 31)),
+		},
+		RedisDown:    redisDown,
 		Backend:      p.backend(name+"backend", fr.Backend),
 		MaxBodyBytes: p.number(name+"max_body_bytes", fr.MaxBodyBytes, defaultMaxBodyBytes, 64),
 		Timeouts:     timeouts,

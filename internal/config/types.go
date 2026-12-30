@@ -10,14 +10,52 @@ import (
 // a route that forgets its policy can never be served (S-11).
 type Policy string
 
-// PolicyPublic allows anonymous callers. It is the only policy in Milestone 1.
-const PolicyPublic Policy = "public"
+const (
+	// PolicyPublic allows anonymous callers.
+	PolicyPublic Policy = "public"
+	// PolicyProtected requires an API key or token that holds the route's scopes.
+	PolicyProtected Policy = "protected"
+)
+
+// RedisDown says what a route does when the shared rate limiter is unreachable.
+type RedisDown string
+
+const (
+	// RedisDownAuto refuses methods that change data and limits others locally.
+	RedisDownAuto RedisDown = "auto"
+	// RedisDownStrict refuses every request.
+	RedisDownStrict RedisDown = "strict"
+	// RedisDownLocal uses a small limit in each gateway instance.
+	RedisDownLocal RedisDown = "local"
+)
 
 // Snapshot is one validated configuration. Treat it as read-only after Load.
 type Snapshot struct {
-	Listen string // host:port; loopback only until callers can be authenticated
-	Limits Limits
-	Routes []Route
+	Listen  string // host:port; loopback only until TLS sits in front (Milestone 4)
+	Limits  Limits
+	Tenants map[string]Tenant // by ID; holds every tenant that owns a route
+	Routes  []Route
+}
+
+// Tenant is a company that exposes APIs.
+type Tenant struct {
+	ID     string
+	Issuer *Issuer // nil when the tenant accepts API keys only
+}
+
+// Issuer says which access tokens a tenant accepts (S-08).
+type Issuer struct {
+	URL               string // must equal the token's iss exactly
+	JWKSURL           string // https key list, chosen by the tenant and so untrusted
+	Audience          string // must be in the token's aud
+	Algorithms        []string
+	AllowPlainJWTType bool // accept typ "JWT" as well as "at+jwt"
+}
+
+// RateLimit is a token bucket: Burst requests at once, refilled at PerMinute.
+type RateLimit struct {
+	PerMinute int
+	Burst     int
 }
 
 // Limits protect the listener and apply before a route is known (S-02).
@@ -27,6 +65,7 @@ type Limits struct {
 	BodyIdleTimeout   time.Duration // longest gap between request body reads
 	MaxHeaderBytes    int
 	MaxHeaderCount    int
+	MaxConnections    int // open client connections per gateway instance
 }
 
 // Route sends requests for Host and PathPrefix to Backend.
@@ -36,6 +75,9 @@ type Route struct {
 	Host         string // lower case, no port
 	PathPrefix   string // starts with "/"; no trailing slash unless it is "/"
 	Policy       Policy
+	Scopes       []string  // all required; at least one when Policy is protected
+	RateLimit    RateLimit // per client on protected routes, per address on public ones
+	RedisDown    RedisDown
 	Backend      *url.URL
 	MaxBodyBytes int64
 	Timeouts     Timeouts
