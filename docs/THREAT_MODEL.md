@@ -101,8 +101,8 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
-| T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | planned |
-| T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | planned |
+| T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | built |
+| T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | built |
 | T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead | `TestS04_CredentialsAreNotForwarded` | planned |
 | T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | Mutual TLS test in M4 | later: M4. The README must warn tenants until then |
 | T-30 | D | Failing backend receives a flood of retries | One retry, within a budget | `TestS05_BudgetLimitsExtraLoadOnFailingBackend`, `TestS05_TransportNeverReplays` | built |
@@ -114,7 +114,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
-| T-34 | I | Key-server URL, or its redirect, points inside our network | HTTPS only, same address check as backends, no redirects | `TestS20_KeyServerCannotReachPrivateAddresses` | planned |
+| T-34 | I | Key-server URL, or its redirect, points inside our network | HTTPS only, same address check as backends, no redirects | `TestS20_KeyServerCannotReachPrivateAddresses` | built |
 | T-35 | D | Huge, slow, or invalid key list | Size limit, timeout, and keep the last good keys for a limited time | `TestS09_BadKeyServerKeepsLastGoodKeys` | built |
 | T-36 | S | A key the issuer withdrew is trusted forever | Refresh on a schedule; drop keys that disappear; hard maximum age | `TestS09_RemovedKeyStopsWorking` | built |
 | T-37 | E | Tenant A's issuer signs tokens for tenant B | Keys belong to one tenant, chosen by the request's host and never by the token | `TestS13_TokenFromAnotherTenantRejected` | built |
