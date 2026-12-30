@@ -61,7 +61,8 @@ paths:
       description: |
         The response holds the signing secret. It is shown only this once. A client can have 10 endpoints.
         The address is checked when we connect, not here: an endpoint that leads to a
-        private address is created, and its deliveries fail with `address_not_allowed`.
+        private address is created, but its deliveries fail: with `address_not_allowed`, or
+        with `connection_failed` if you gave a name.
       requestBody:
         required: true
         content:
@@ -111,7 +112,7 @@ paths:
     post:
       operationId: disableEndpoint
       summary: Stop sending to an endpoint
-      description: Deliveries that are still waiting become `failed`. Safe to repeat.
+      description: Deliveries that are still waiting become `failed`; with very many, this can take a few minutes. Safe to repeat.
       responses:
         "200":
           description: The endpoint
@@ -277,7 +278,7 @@ components:
         enabled: { type: boolean }
         disabled_reason:
           type: [string, "null"]
-          enum: [by_owner, gone, failing, null]
+          enum: [by_owner, by_operator, gone, failing, null]
           description: "`gone`: it answered 410. `failing`: at least 20 attempts in a row failed over 24 hours"
         failing_since: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }

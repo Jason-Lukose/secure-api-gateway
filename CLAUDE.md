@@ -14,6 +14,7 @@ Known issues:
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
 - Limits by address are wrong behind a load balancer (T-49). No connection cap per address (T-19).
 - API keys stop working about 10 seconds into a Postgres outage (ADR 10).
+- Many slow (not failing) endpoints of one tenant slow down its other partners' events (ADR 18).
 - G-16 demo GIF and G-17 video are not made.
 
 ## Commands

@@ -98,7 +98,7 @@ Press Ctrl-C in the first terminal, then run `make down`. Your data is kept for 
 
 ## Before you go live
 
-- Use a public `https` address on port 443 or 8443. The gateway refuses other addresses when you add them. It checks for private addresses each time it connects, and those deliveries fail with `address_not_allowed`. This demo also allows plain `http`, any port, and your own machine.
+- Use a public `https` address on port 443 or 8443. The gateway refuses other addresses when you add them. It checks for private addresses each time it connects, and those deliveries fail. This demo also allows plain `http`, any port, and your own machine.
 - Create your endpoint once and keep its secret in a secret store. Load it when your app starts. You can have 10 endpoints: list and delete old ones with the SDK.
 - Save each event with its `event.id` in your database, then answer with any 2xx status within 10 seconds, and do slow work afterwards. If that work fails, retry it yourself: once you answer 2xx, we consider the event delivered.
 - The same event can arrive twice, and events can arrive out of order. Skip an `event.id` you have already saved.

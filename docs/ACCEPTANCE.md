@@ -15,6 +15,7 @@
 | S-10 API keys | `TestS10_*` in `internal/apikey`, `internal/store`, `internal/gateway`, `cmd/gatewayctl`; `make smoke` revokes a key |
 | S-11 deny by default (route level) | `TestS11_*` in `internal/config` and `internal/gateway` |
 | S-13 tenant isolation | `TestS13_*` in `internal/store`, `internal/token`, `internal/gateway`; `make attack` |
+| Offboarding a partner (T-66) | `TestS13_DisabledClientGetsNothing` in `internal/store`; `make smoke` turns a client off |
 | S-14 limits across instances | `TestS14_*` in `internal/ratelimit` and `internal/gateway`; `make bench-limits` fails if any run is off by more than 1% |
 | S-15 `Retry-After` | `TestS15_*` in `internal/ratelimit`; `make smoke` |
 | S-16 Redis outage | `TestS16_*` in `internal/ratelimit`, `internal/gateway`, and `internal/apikey` |
@@ -30,7 +31,7 @@
 | S-25 sample partner app from public docs | `make partner-demo`; [what the docs left out](results/2026-12-30-partner-app.md) |
 | S-26 OpenAPI and changelog | `docs/api/`; contract tests in `internal/platform` compare the document with the handlers |
 | S-29 request ID everywhere | `TestS29_*` in `internal/observe` and `internal/apierr`; `make smoke` matches each response ID to a log line |
-| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md) names the test or check for each |
+| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md) and [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md) name the test or check for each |
 | S-31 threat model | [THREAT_MODEL.md](THREAT_MODEL.md); `make check-threats`, also part of `make lint` |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |

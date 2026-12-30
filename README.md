@@ -99,6 +99,7 @@ One client spread its calls over three gateways for 30 seconds. At limits of 1,5
 - There is no cap on connections per address, so one determined source can use up the total.
 - Tokens were tested with a small local issuer, not yet with a real identity provider.
 - An endpoint that is down for more than about 15 hours needs a manual replay. The gateway does not check that a partner owns the address they register.
+- If more than 16 partner endpoints of one company are slow at the same time, its other partners get events more slowly.
 - When an endpoint is turned off, the API shows it, but nobody is told. Notices arrive with the console (Milestone 4).
 - WebSockets and other protocol upgrades are rejected.
 - Malformed requests and oversized headers are refused before a request ID exists.

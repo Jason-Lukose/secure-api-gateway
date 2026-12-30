@@ -62,6 +62,7 @@ start_access() {
   bin/gatewayctl migrate 2>tmp/ctl.log || { cat tmp/ctl.log >&2; echo 'Is Postgres up? Run "make up".' >&2; exit 1; }
   bin/gatewayctl apply -f config/access.yaml 2>>tmp/ctl.log
   for t in acme globex; do bin/gatewayctl client-create -tenant $t -client partner-1 2>>tmp/ctl.log || true; done # may exist already
+  bin/gatewayctl client-enable -tenant globex -client partner-1 2>>tmp/ctl.log # an interrupted smoke run leaves it off
   bin/gatewayctl client-create -tenant acme -client acme-backend 2>>tmp/ctl.log || true
   KEY=$(new_key acme orders:read,gateway:webhooks)
   PUBLISH_KEY=$(bin/gatewayctl key-create -tenant acme -client acme-backend -scopes gateway:events -expires 1h 2>>tmp/ctl.log)
@@ -161,8 +162,11 @@ smoke_access() {
   grep -qi '^retry-after: [1-9]' tmp/headers || { echo "FAIL  no Retry-After"; fail=1; }
   id=${KEY#gwk_}; id=${id%%_*}
   bin/gatewayctl key-revoke -tenant acme -key "$id" 2>>tmp/ctl.log
+  bin/gatewayctl client-disable -tenant globex -client partner-1 2>>tmp/ctl.log
   sleep 10 # a revoked key may stay in the cache this long
   check "revoked key"             401 -H "X-API-Key: $KEY" "$GW/orders/echo"
+  HOST=api.globex.test check "client turned off" 401 -H "X-API-Key: $GLOBEX_KEY" "$GW/orders/echo"
+  bin/gatewayctl client-enable -tenant globex -client partner-1 2>>tmp/ctl.log
   check_shutdown
 }
 
