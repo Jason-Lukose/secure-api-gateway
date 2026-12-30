@@ -365,3 +365,36 @@ func TestS10_ReturnedScopesAreACopy(t *testing.T) {
 		t.Fatal("cache shares the lookup's slice")
 	}
 }
+
+// While Postgres hangs, only the first caller waits for it.
+func TestS16_StalledLookupDoesNotHoldEveryCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stalled := true
+		v := NewVerifier(func(ctx context.Context, _, _ string) (identity.KeyRecord, error) {
+			if stalled {
+				<-ctx.Done()
+				return identity.KeyRecord{}, ctx.Err()
+			}
+			return identity.KeyRecord{}, identity.ErrNotFound
+		}, time.Second)
+		try := func() (time.Duration, error) {
+			k := mustGenerate(t)
+			start := time.Now()
+			_, _, err := v.Verify(t.Context(), "acme", k.Plaintext)
+			return time.Since(start), err
+		}
+		if took, err := try(); took != lookupTimeout || !errors.Is(err, identity.ErrUnavailable) {
+			t.Fatalf("first: %v after %v", err, took)
+		}
+		for range 100 {
+			if took, err := try(); took != 0 || !errors.Is(err, identity.ErrUnavailable) {
+				t.Fatalf("later: %v after %v", err, took)
+			}
+		}
+		stalled = false
+		time.Sleep(stallPause)
+		if _, err := try(); !errors.Is(err, identity.ErrInvalid) {
+			t.Errorf("after recovery: %v", err)
+		}
+	})
+}

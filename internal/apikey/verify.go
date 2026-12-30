@@ -21,6 +21,7 @@ const (
 	maxMissing = 10_000
 	// lookupTimeout bounds a shared lookup, which no single caller can cancel.
 	lookupTimeout = 2 * time.Second
+	stallPause    = time.Second
 )
 
 type cacheKey struct{ tenant, id string }
@@ -39,9 +40,10 @@ type Verifier struct {
 	cacheFor time.Duration
 	flights  singleflight.Group
 
-	mu      sync.Mutex
-	found   map[cacheKey]entry
-	missing map[cacheKey]entry
+	mu           sync.Mutex
+	stalledUntil time.Time // after a timeout, refuse at once instead of waiting too
+	found        map[cacheKey]entry
+	missing      map[cacheKey]entry
 }
 
 // NewVerifier returns a Verifier that trusts a looked-up record for cacheFor.
@@ -108,6 +110,12 @@ func (v *Verifier) record(ctx context.Context, k cacheKey) (entry, error) {
 	if e, ok := v.cached(k); ok {
 		return e, nil
 	}
+	if identity.CacheOnly(ctx) {
+		return entry{}, identity.ErrNotCached
+	}
+	if v.stalled() {
+		return entry{}, errors.New("the last lookup timed out")
+	}
 	// The lookup keeps the first caller's context values but not its
 	// cancellation: other callers are waiting for the same answer.
 	shared := context.WithoutCancel(ctx)
@@ -136,6 +144,11 @@ func (v *Verifier) fetch(ctx context.Context, k cacheKey) (entry, error) {
 	started := time.Now()
 	rec, err := v.lookup(ctx, k.tenant, k.id)
 	if err != nil && !errors.Is(err, identity.ErrNotFound) {
+		if errors.Is(err, context.DeadlineExceeded) {
+			v.mu.Lock()
+			v.stalledUntil = time.Now().Add(stallPause)
+			v.mu.Unlock()
+		}
 		return entry{}, fmt.Errorf("look up key: %w", err) // failures are not cached
 	}
 	e := entry{found: err == nil, started: started}
@@ -154,6 +167,12 @@ func (v *Verifier) fetch(ctx context.Context, k cacheKey) (entry, error) {
 		put(v.missing, k, e, maxMissing)
 	}
 	return e, nil
+}
+
+func (v *Verifier) stalled() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return time.Now().Before(v.stalledUntil)
 }
 
 // cached returns a record that is still fresh. Reading never extends its life.
