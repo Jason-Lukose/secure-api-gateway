@@ -35,7 +35,26 @@ Two AI review agents attacked the `access` branch without seeing the author's re
 | Generated queries could differ from their source | `sqlc diff` in `make lint` | `make lint` |
 | A failing security test could have deleted local data | It runs in transactions that are rolled back | Checked by reading |
 
-Most of these protections were also undone one at a time in a scratch copy, and a test failed each time.
+## Small test gaps, closed
+
+The first reviewer also listed protections that could be removed without any test failing. Each now has a test. All were undone one at a time in a scratch copy, and a test failed every time.
+
+| Protection | Test |
+|---|---|
+| Bad tokens alone block an address | `TestS10_BadTokensAloneBlockTheAddress` |
+| Token length cap | `TestS08_LongTokenRejectedEvenIfValid` |
+| Strict signature decoding | `TestS08_SignatureHasOnlyOneSpelling` |
+| Curve must match the algorithm | `TestS08_CurveMustMatchAlgorithm` |
+| RSA keys of 2,048 to 8,192 bits only | `TestS09_RSAKeySizeIsBounded` |
+| Key list: at most 50 keys, no repeated ID, no encryption keys, status 200 | `TestS09_BadKeyListsAreRefused` |
+| Key age counts from the start of the fetch | `TestS09_KeyAgeCountsFromTheStartOfTheFetch` |
+| A refusal replaces the connection's old write deadline | `TestS02_RefusalReplacesTheOldWriteDeadline` |
+| A protected route's tenant must exist | `TestS11_ProtectedRouteNeedsItsTenant` |
+| A client must have a name | `TestS08_ClientWithoutANameIsRefused` |
+| The list of blocked addresses is bounded | `TestS10_BlockedListIsBounded` |
+| The logged reason is bounded | `TestS29_LoggedReasonIsBounded` |
+
+Most of the fixes in the two tables above were also undone one at a time in a scratch copy, and a test failed each time.
 
 ## The flood, before and after
 
