@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,7 +25,7 @@ import (
 const (
 	reloadEvery    = 5 * time.Second
 	keyCacheFor    = 10 * time.Second // longest time a revoked key keeps working (T-10)
-	redisTimeout   = 100 * time.Millisecond
+	redisTimeout   = 250 * time.Millisecond
 	keyListTimeout = 5 * time.Second
 	maxKeyList     = 256 << 10
 )
@@ -73,10 +74,17 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 	if err := config.CheckListen(listen); err != nil {
 		return nil, fmt.Errorf("GATEWAY_LISTEN: %w", err)
 	}
+	limits := config.DefaultLimits()
+	if v := getenv("GATEWAY_MAX_CONNECTIONS"); v != "" {
+		if limits.MaxConnections, err = strconv.Atoi(v); err != nil || limits.MaxConnections < 1 {
+			return nil, errors.New("GATEWAY_MAX_CONNECTIONS must be a whole number greater than zero")
+		}
+	}
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		return nil, err
 	}
+	valid := &usable{log: log}
 	load := func(ctx context.Context) (*config.Snapshot, error) {
 		ctx, cancel := context.WithTimeout(ctx, reloadEvery)
 		defer cancel()
@@ -84,8 +92,8 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 		if err != nil {
 			return nil, err
 		}
-		snap.Listen, snap.Limits = listen, config.DefaultLimits()
-		return snap, nil
+		snap.Listen, snap.Limits = listen, limits
+		return valid.filter(snap), nil
 	}
 	snap, err := load(ctx)
 	if err != nil {
@@ -137,6 +145,9 @@ func reload(ctx context.Context, every time.Duration, current *config.Snapshot,
 		case err == nil && changed:
 			current = next
 			log.Info("routes reloaded", "routes", len(next.Routes))
+			if len(next.Routes) == 0 {
+				log.Warn("there are no routes: every request gets 404")
+			}
 		case err == nil && failing:
 			log.Info("route reload works again")
 		}

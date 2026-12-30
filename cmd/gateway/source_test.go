@@ -5,13 +5,23 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"net/url"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/netguard"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/testenv"
 )
 
 func routes(ids ...string) *config.Snapshot {
@@ -96,6 +106,84 @@ func TestOpenSource_RefusesUnsafeSettings(t *testing.T) {
 	} {
 		if _, err := openSource(t.Context(), "../../config/routes.yaml", func(k string) string { return env[k] }, log); err == nil {
 			t.Errorf("%s: started", name)
+		}
+	}
+}
+
+// The guard has its own tests. This one proves that the gateway really uses it,
+// for backends and for key servers.
+func TestS20_GatewayUsesTheAddressGuard(t *testing.T) {
+	if err := store.Migrate(t.Context(), testenv.Postgres(t, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var contacted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			contacted.Add(1)
+			_ = c.Close()
+		}
+	}()
+	env := map[string]string{"DATABASE_URL": testenv.Postgres(t, "app"), "REDIS_ADDR": testenv.Redis(t), "GATEWAY_LISTEN": "127.0.0.1:0"}
+	src, err := openSource(t.Context(), "", func(k string) string { return env[k] }, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.close()
+
+	if _, err := src.deps.Dialer(time.Second).DialContext(t.Context(), "tcp", ln.Addr().String()); !errors.Is(err, netguard.ErrBlocked) {
+		t.Errorf("backend dial: %v, want ErrBlocked", err)
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{})
+	tok.Header["typ"], tok.Header["kid"], tok.Header["alg"] = "at+jwt", "k", "RS256"
+	raw, err := tok.SignedString([]byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = src.deps.Tokens.Verify(t.Context(), config.Tenant{ID: "t", Issuer: &config.Issuer{
+		URL: "https://i.test", Audience: "a", Algorithms: []string{"RS256"}, JWKSURL: "https://" + ln.Addr().String() + "/keys",
+	}}, raw)
+	if !errors.Is(err, identity.ErrUnavailable) {
+		t.Errorf("key fetch: %v, want ErrUnavailable", err)
+	}
+	if n := contacted.Load(); n != 0 {
+		t.Errorf("%d connections reached a private address", n)
+	}
+}
+
+func TestReload_OneBadTenantDoesNotAffectOthers(t *testing.T) {
+	route := func(id, tenant, host, prefix, backend string) config.Route {
+		u, _ := url.Parse(backend)
+		return config.Route{
+			ID: id, Tenant: tenant, Host: host, PathPrefix: prefix, Policy: config.PolicyPublic, RedisDown: config.RedisDownAuto, Backend: u, MaxBodyBytes: 1,
+			RateLimit: config.RateLimit{PerMinute: 1, Burst: 1}, Timeouts: config.Timeouts{Connect: 1, FirstByte: 1, ResponseIdle: 1, Total: 1},
+		}
+	}
+	good := route("good", "good", "good.test", "/", "https://good.example")
+	for name, bad := range map[string][]config.Route{
+		"case conflict":       {route("x", "bad", "bad.test", "/pub", "https://b.example"), route("y", "bad", "bad.test", "/PUB", "https://b.example")},
+		"password in backend": {route("x", "bad", "bad.test", "/", "http://user:pw@b.example")},
+		"unparsable backend":  {route("x", "bad", "bad.test", "/", "http://[")},
+	} {
+		var logs bytes.Buffer
+		u := &usable{log: slog.New(slog.NewTextHandler(&logs, nil))}
+		in := &config.Snapshot{Tenants: map[string]config.Tenant{"good": {ID: "good"}, "bad": {ID: "bad"}}, Routes: append(bad, good)}
+		for range 3 {
+			out := u.filter(in)
+			if len(out.Routes) != 1 || !reflect.DeepEqual(out.Routes[0], good) || len(out.Tenants) != 1 {
+				t.Fatalf("%s: got %+v", name, out)
+			}
+		}
+		if n := strings.Count(logs.String(), "tenant dropped"); n != 1 || strings.Contains(logs.String(), "pw@") {
+			t.Errorf("%s: logged %d times: %s", name, n, logs.String())
 		}
 	}
 }

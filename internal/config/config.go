@@ -110,8 +110,8 @@ func Parse(data []byte) (*Snapshot, error) {
 	p.checkNulls(doc)
 
 	snap := p.build(file)
-	if len(p) > 0 {
-		return nil, errors.Join(p...)
+	if err := p.err(); err != nil {
+		return nil, err
 	}
 	return snap, nil
 }
@@ -132,6 +132,8 @@ func singleDocument(data []byte) (*yaml.Node, error) {
 }
 
 type problems []error
+
+func (p problems) err() error { return errors.Join(p...) }
 
 func (p *problems) add(format string, args ...any) {
 	*p = append(*p, fmt.Errorf(format, args...))

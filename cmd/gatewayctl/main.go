@@ -103,6 +103,9 @@ func apply(ctx context.Context, a *store.Admin, o options, _ io.Writer, log *slo
 	if err != nil {
 		return err
 	}
+	if snap.Limits != config.DefaultLimits() {
+		return errors.New("limits are not stored; set GATEWAY_MAX_CONNECTIONS on the gateway instead")
+	}
 	// Building the router finds conflicts, such as /a and /A. Once stored, one
 	// would stop every gateway from loading new routes for any tenant.
 	if _, err := router.New(snap.Routes); err != nil {
