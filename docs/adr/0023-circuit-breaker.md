@@ -12,4 +12,5 @@ Only signs of a broken backend count: failed connections, timeouts, and 502, 503
 
 ## Downsides accepted
 - Each instance learns by itself, so a new one sends a few requests to a dead backend. Sharing the state in Redis would make every request depend on Redis.
+- One partner whose requests keep breaking a backend can open the breaker for that company's other partners. A breaker for each partner would never learn that the backend itself is down.
 - While the breaker is open, some requests are refused that might have worked.

@@ -1,0 +1,8 @@
+# Which client certificate the gateway shows to which backend (ADR 22). The
+# sample backend makes these throwaway files on its first start.
+backends:
+  - tenant: acme
+    backend: https://127.0.0.1:9444
+    ca_file: tmp/backend-tls/ca.pem
+    cert_file: tmp/backend-tls/client.pem
+    key_file: tmp/backend-tls/client-key.pem

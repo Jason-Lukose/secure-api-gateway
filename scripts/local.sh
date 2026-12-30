@@ -2,6 +2,7 @@
 # Starts the programs on this machine and stops them on exit.
 #   local.sh run      public routes from a file; needs only Go
 #   local.sh access   sign-in, limits, and routes from Postgres; needs `make up`
+#   local.sh console  the second, plus the admin console on http://localhost:8090
 #   local.sh smoke    check the main behaviours of both, then stop
 #   local.sh down     stop programs that an interrupted run left behind
 #   local.sh quickstart   run the code in docs/QUICKSTART.md against the second
@@ -24,13 +25,13 @@ trap 'exit 0' INT TERM
 if [ "${1:-}" = down ]; then # stop what an interrupted run left behind, and nothing else
   for p in $(cat tmp/pids.* 2>/dev/null); do
     case "$(ps -o command= -p "$p" 2>/dev/null)" in
-      bin/gateway|bin/gateway\ *|bin/samplebackend*|bin/sampleissuer*|bin/webhookworker*) kill "$p" && echo "stopped $p" ;;
+      bin/gateway|bin/gateway\ *|bin/samplebackend*|bin/sampleissuer*|bin/webhookworker*|bin/console*) kill "$p" && echo "stopped $p" ;;
     esac
   done
   rm -f tmp/pids.*; trap - EXIT; exit 0
 fi
 
-for port in 8080 9001 9443; do
+for port in 8080 8090 9001 9443 9444; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "port $port is already in use" >&2; exit 1
   fi
@@ -39,8 +40,8 @@ mkdir -p tmp
 go build -o bin/ ./cmd/...
 
 # The demo backends and issuer are on this machine, which tenant URLs may not
-# normally reach. Allow exactly this one address.
-export GATEWAY_ALLOW_PRIVATE=127.0.0.1/32
+# normally reach. Allow exactly these ports; our own Postgres and Redis stay closed.
+export GATEWAY_ALLOW_PRIVATE=127.0.0.1/32:9001,127.0.0.1/32:9443,127.0.0.1/32:9444
 
 wait_for() { # URL
   for _ in $(seq 50); do curl -sk -o /dev/null "$1" && return; sleep 0.1; done
@@ -75,13 +76,28 @@ start_access() {
   # What the quick start and the example need. The keys work for one hour, here only.
   (umask 077; printf 'export GATEWAY_URL=%s GATEWAY_HOST=api.acme.test\nexport PARTNER_KEY=%s\nexport COMPANY_KEY=%s\n' \
     "$GW" "$KEY" "$PUBLISH_KEY" >tmp/partner.env)
+  export BACKEND_TLS_DIR=tmp/backend-tls
   bin/samplebackend >tmp/backend.log 2>&1 & started $!
   bin/sampleissuer >tmp/issuer.log 2>&1 & started $!
-  wait_for https://127.0.0.1:9443/keys
-  DATABASE_URL="postgres://gateway_app:local-app@$db" REDIS_ADDR=127.0.0.1:56379 GATEWAY_LISTEN=127.0.0.1:8080 \
+  wait_for https://127.0.0.1:9443/keys; wait_for http://127.0.0.1:9001/ok # both have written their certificates
+  BACKEND_TLS_FILE=config/backend-tls.yaml DATABASE_URL="postgres://gateway_app:local-app@$db" REDIS_ADDR=127.0.0.1:56379 GATEWAY_LISTEN=127.0.0.1:8080 \
     bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; started "$gw_pid"
-  WORKER_DATABASE_URL="postgres://gateway_worker:local-worker@$db" bin/webhookworker >tmp/worker.log 2>&1 & worker_pid=$!; started "$worker_pid"
+  # Local receivers may listen on any port.
+  GATEWAY_ALLOW_PRIVATE=127.0.0.1/32 WORKER_DATABASE_URL="postgres://gateway_worker:local-worker@$db" bin/webhookworker >tmp/worker.log 2>&1 & worker_pid=$!; started "$worker_pid"
   wait_for http://127.0.0.1:9001/ok; wait_for "$GW"
+}
+start_console() {
+  local dex=http://127.0.0.1:5556/dex who
+  for who in "acme admin@acme.test admin" "acme viewer@acme.test viewer" "globex admin@globex.test admin"; do
+    # shellcheck disable=SC2086 # three words on purpose
+    set -- $who; bin/gatewayctl user-invite -tenant "$1" -email "$2" -role "$3" -issuer $dex 2>>tmp/ctl.log || true # may exist already
+  done
+  [ -d console/out ] || echo "The pages are not built; run \"make console-build\". Serving the API only." >&2
+  # The client secret is the made-up one in deploy/local/dex.yaml.
+  CONSOLE_DATABASE_URL="postgres://gateway_console:local-console@127.0.0.1:55432/gateway?sslmode=disable" CONSOLE_URL=http://localhost:8090 \
+    CONSOLE_STATIC_DIR="$([ -d console/out ] && echo console/out)" OIDC_ISSUER=$dex OIDC_CLIENT_ID=console-local OIDC_CLIENT_SECRET=local-console-only \
+    bin/console >tmp/console.log 2>&1 & console_pid=$!; started "$console_pid"
+  wait_for http://localhost:8090/healthz
 }
 new_key() { bin/gatewayctl key-create -tenant "$1" -client partner-1 -scopes "$2" -expires 1h 2>>tmp/ctl.log; }
 token() { # scope
@@ -142,7 +158,7 @@ smoke_webhooks() {
 }
 
 smoke_access() {
-  local tok admin i id
+  local tok admin i id got
   tok=$(token orders:read) admin=$(token "orders:read admin")
   check "no credential"           401 "$GW/orders/echo"
   check "wrong key"               401 -H "X-API-Key: ${KEY%????}aaaa" "$GW/orders/echo"
@@ -156,6 +172,17 @@ smoke_access() {
   HOST=api.globex.test check "own tenant's key" 200 -H "X-API-Key: $GLOBEX_KEY" "$GW/orders/echo"
   check "public route"            200 "$GW/status/ok"
   check "backend is cloud metadata" 502 "$GW/metadata/ok"
+  check "backend is our Redis"    502 "$GW/redis/ok"
+  # Redis would cause a 502 too, so make sure that the address check refused it.
+  if grep -F "$(tr -d '\r' <tmp/headers | awk 'tolower($1)=="x-request-id:"{print $2}')" tmp/gateway.log | grep -q 'not allowed'; then
+    echo "ok    refused before connecting"
+  else echo "FAIL  the address check did not refuse Redis"; fail=1; fi
+  check "mutual TLS backend"      200 "$GW/secure/ok"
+  HOST=api.globex.test check "another tenant's certificate" 502 "$GW/borrow/ok"
+  bin/samplebackend -reissue 2>>tmp/backend.log; sleep 4 # the gateway looks for new files every 3 seconds
+  check "after certificate rotation" 200 "$GW/secure/ok"
+  got=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' https://127.0.0.1:9444/ok || true)
+  if [ "$got" = 000 ]; then echo "ok    backend refuses direct calls"; else echo "FAIL  backend answered a direct call: $got"; fail=1; fi
   smoke_webhooks
   for i in 1 2 3; do curl -s -o /dev/null -H 'Host: api.acme.test' -H "X-API-Key: $KEY" "$GW/limited/ok"; done
   check "over the rate limit"     429 -H "X-API-Key: $KEY" "$GW/limited/ok"
@@ -181,6 +208,14 @@ access)
   echo "Ready. In another terminal: source tmp/partner.env, then follow docs/QUICKSTART.md"
   tail -f -n +1 tmp/gateway.log & started $!
   wait "$gw_pid" ;;
+console)
+  start_access; start_console
+  echo "Open http://localhost:8090 in Chrome or Firefox. Users and password: deploy/local/dex.yaml"
+  tail -f -n +1 tmp/console.log & started $!
+  wait "$console_pid" ;;
+console-e2e)
+  start_access; start_console
+  (cd console && CONSOLE_URL=http://localhost:8090 DEX_PASSWORD=local-only-password npm run --silent e2e:real) ;;
 smoke)
   start_public; smoke_public; stop
   start_access; smoke_access
@@ -194,7 +229,7 @@ partner-demo)
   source tmp/partner.env
   (cd examples/partner-orders && npm ci --no-audit --no-fund --silent && npm run --silent demo) ;;
 attack)
-  start_access
+  start_access; start_console
   ATTACK_TARGET=127.0.0.1:8080 go test -count=1 -tags attack ./internal/attack ${ATTACK_FLAGS:-} ;;
-*) echo "usage: $0 run|access|smoke|quickstart|partner-demo|attack" >&2; exit 2 ;;
+*) echo "usage: $0 run|access|console|console-e2e|smoke|quickstart|partner-demo|attack" >&2; exit 2 ;;
 esac
