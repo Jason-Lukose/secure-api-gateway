@@ -27,7 +27,7 @@ const (
 )
 
 // errBadURL replaces the parser's error, which could quote the password.
-var errBadURL = errors.New("store: invalid Postgres connection URL")
+var errBadURL = errors.New("store: need a full Postgres URL with user, host, and database")
 
 // Store is the gateway's read-only view, connected as gateway_app.
 type Store struct{ pool *pgxpool.Pool }
@@ -44,7 +44,20 @@ func Open(ctx context.Context, appURL string) (*Store, error) {
 // Close closes the connection pool.
 func (s *Store) Close() { s.pool.Close() }
 
+// checkURL requires a full URL. Without one, the driver would quietly use PG*
+// variables or the machine's default database, which may be someone else's.
+func checkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" || u.User == nil || len(u.Path) < 2 {
+		return errBadURL
+	}
+	return nil
+}
+
 func openPool(ctx context.Context, rawURL string, maxConns int32) (*pgxpool.Pool, error) {
+	if err := checkURL(rawURL); err != nil {
+		return nil, err
+	}
 	cfg, err := pgxpool.ParseConfig(rawURL)
 	if err != nil {
 		return nil, errBadURL
@@ -83,7 +96,8 @@ func inTenant(ctx context.Context, pool *pgxpool.Pool, tenant string, fn func(*d
 }
 
 // Snapshot returns every tenant and route. Listen and Limits are left empty:
-// they are not stored. All tables are read at the same moment, so a concurrent
+// they are not stored. The database checks less than config does, so pass each
+// tenant to config.CheckTenant before use. All tables are read at the same moment, so a concurrent
 // Apply is seen completely or not at all.
 func (s *Store) Snapshot(ctx context.Context) (*config.Snapshot, error) {
 	snap := &config.Snapshot{Tenants: map[string]config.Tenant{}}
@@ -112,11 +126,7 @@ func (s *Store) Snapshot(ctx context.Context) (*config.Snapshot, error) {
 			return fmt.Errorf("list routes: %w", err)
 		}
 		for _, r := range routes {
-			route, err := toRoute(r)
-			if err != nil {
-				return err
-			}
-			snap.Routes = append(snap.Routes, route)
+			snap.Routes = append(snap.Routes, toRoute(r))
 		}
 		return nil
 	})
@@ -147,12 +157,9 @@ func (s *Store) APIKey(ctx context.Context, tenant, keyID string) (identity.KeyR
 	return rec, nil
 }
 
-func toRoute(r db.Route) (config.Route, error) {
-	backend, err := url.Parse(r.Backend)
-	if err != nil {
-		// Not wrapped: a parse error quotes the URL.
-		return config.Route{}, fmt.Errorf("route %q: invalid backend URL", r.ID)
-	}
+func toRoute(r db.Route) config.Route {
+	// A bad URL gives nil, which config.CheckTenant refuses for this tenant only.
+	backend, _ := url.Parse(r.Backend)
 	return config.Route{
 		ID:           r.ID,
 		Tenant:       r.TenantID,
@@ -170,7 +177,7 @@ func toRoute(r db.Route) (config.Route, error) {
 			ResponseIdle: time.Duration(r.ResponseIdleTimeoutNs),
 			Total:        time.Duration(r.TotalTimeoutNs),
 		},
-	}, nil
+	}
 }
 
 func toKeyRecord(k db.ApiKey) (identity.KeyRecord, error) {

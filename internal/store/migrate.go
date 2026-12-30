@@ -20,6 +20,9 @@ var migrations embed.FS
 // to run again, and at the same time as another: a Postgres advisory lock lets
 // one caller work while the others wait.
 func Migrate(ctx context.Context, ownerURL string) error {
+	if err := checkURL(ownerURL); err != nil {
+		return err
+	}
 	cfg, err := pgx.ParseConfig(ownerURL)
 	if err != nil {
 		return errBadURL

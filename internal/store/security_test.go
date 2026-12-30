@@ -12,6 +12,7 @@ import (
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/store/db"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/testenv"
 )
 
@@ -314,7 +315,14 @@ func TestS13_RolesCannotWeakenRowSecurity(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			for _, q := range statements {
 				// A new connection each time, so no statement affects the next.
-				_, err := raw(t, role).Exec(context.Background(), q)
+				// Rolled back, so that a failure here cannot destroy local data.
+				ctx := context.Background()
+				tx, err := raw(t, role).Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = tx.Exec(ctx, q)
+				_ = tx.Rollback(ctx)
 				wantCode(t, err, denied, q)
 			}
 		})
@@ -350,4 +358,48 @@ func TestS11_DatabaseRejectsInvalidRoutes(t *testing.T) {
 	issuer := &config.Issuer{URL: "https://i.test", JWKSURL: "https://i.test/k", Audience: "a", Algorithms: []string{"HS256"}}
 	err := e.admin.Apply(e.ctx, snapshot(nil, config.Tenant{ID: tenant, Issuer: issuer}))
 	wantCode(t, err, "23514", "shared-secret algorithm")
+}
+
+func TestStore_RefusesIncompleteURL(t *testing.T) {
+	// With an empty URL the driver would use these, or the machine's own database.
+	t.Setenv("PGHOST", "127.0.0.1")
+	t.Setenv("PGPORT", "1")
+	for _, u := range []string{"", "postgres://", "postgres:///gateway", "postgres://user@/gateway", "postgres://user@host", "host=x user=y"} {
+		_, appErr := Open(t.Context(), u)
+		_, adminErr := OpenAdmin(t.Context(), u)
+		for _, err := range []error{appErr, adminErr, Migrate(t.Context(), u)} {
+			if !errors.Is(err, errBadURL) {
+				t.Errorf("%q: %v", u, err)
+			}
+		}
+	}
+}
+
+func TestS10_RevocationIsFinal(t *testing.T) {
+	e := newEnv(t)
+	tenant := e.tenant()
+	e.apply(snapshot(nil, config.Tenant{ID: tenant}))
+	if err := e.admin.CreateClient(e.ctx, tenant, "c"); err != nil {
+		t.Fatal(err)
+	}
+	id := random()
+	if err := e.admin.CreateKey(e.ctx, identity.KeyRecord{ID: id + "aaaa", Tenant: tenant, ClientID: "c", Scopes: []string{"s"}, Hash: [32]byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // revoking twice is fine
+		if err := e.admin.RevokeKey(e.ctx, tenant, id+"aaaa"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := e.admin.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(e.ctx) }()
+	if err := db.New(tx).SetTenant(e.ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(e.ctx, "UPDATE api_keys SET revoked_at = NULL WHERE tenant_id = $1", tenant); err == nil {
+		t.Error("a revoked key was made active again")
+	}
 }
