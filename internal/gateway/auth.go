@@ -37,6 +37,10 @@ type Limiter interface {
 // far too long to guess; the point is to protect Postgres from the attempts.
 var failureLimit = config.RateLimit{PerMinute: 60, Burst: 20}
 
+// uncheckedLimit is how many requests one address may send to one tenant while
+// their credentials cannot be checked, for example with its key server down.
+var uncheckedLimit = config.RateLimit{PerMinute: 600, Burst: 100}
+
 const maxBlocked = 10_000
 
 type authenticator struct {
@@ -68,10 +72,11 @@ func (a *authenticator) authenticate(w http.ResponseWriter, r *http.Request, ten
 		return c, false
 	}
 	addr := address(r)
-	if wait := a.blockedFor(addr); wait > 0 {
-		observe.SetReason(r.Context(), "too many failed attempts")
-		tooMany(w, wait)
-		return c, false
+	ctx := r.Context()
+	blocked := a.blockedFor(addr)
+	if blocked > 0 {
+		// Others may share this address, so credentials we already know still work.
+		ctx = identity.WithCacheOnly(ctx)
 	}
 
 	var keyID string
@@ -79,18 +84,27 @@ func (a *authenticator) authenticate(w http.ResponseWriter, r *http.Request, ten
 	method := identity.MethodToken
 	if key != "" {
 		method = identity.MethodAPIKey
-		c, keyID, err = a.keys.Verify(r.Context(), tenant.ID, key)
+		c, keyID, err = a.keys.Verify(ctx, tenant.ID, key)
 	} else {
-		c, err = a.tokens.Verify(r.Context(), tenant, token)
+		c, err = a.tokens.Verify(ctx, tenant, token)
 	}
 	// Record the key ID on failures too: it shows which key someone is misusing.
 	observe.SetClient(r.Context(), c.ID, string(method), keyID)
 	switch {
 	case err == nil && c.Tenant == tenant.ID && c.ID != "":
 		return c, true
+	case blocked > 0:
+		observe.SetReason(r.Context(), "too many failed attempts")
+		tooMany(w, blocked)
+		return identity.Client{}, false
 	case errors.Is(err, identity.ErrUnavailable):
 		observe.SetReason(r.Context(), err.Error())
-		unavailable(w)
+		k := ratelimit.Key{Tenant: tenant.ID, Route: "unchecked", Subject: addr}
+		if d, limitErr := a.limiter.Allow(r.Context(), k, uncheckedLimit, config.RedisDownLocal, false); limitErr == nil && !d.Allowed {
+			tooMany(w, d.RetryAfter)
+		} else {
+			unavailable(w)
+		}
 		return identity.Client{}, false
 	case err == nil:
 		err = errors.New("credential belongs to another tenant") // both checkers rule this out already

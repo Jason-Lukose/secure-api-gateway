@@ -1,5 +1,5 @@
 // Package gateway joins the request pipeline: request ID and logging, route
-// match, authentication, scopes, rate limit, body limit, then proxy.
+// match, authentication, rate limit, scopes, body limit, then proxy.
 package gateway
 
 import (
@@ -21,8 +21,9 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
-// errorWriteTimeout bounds writing the gateway's own short responses.
-const errorWriteTimeout = 10 * time.Second
+// refusalGrace is time to send a refusal after waiting for a slow request body,
+// which net/http reads first.
+const refusalGrace = 5 * time.Second
 
 // Deps are the parts that outlive a route change, so that new routes do not
 // empty the caches or forget who is over a limit.
@@ -79,6 +80,8 @@ type pipeline struct {
 	auth     *authenticator
 	tenants  map[string]config.Tenant
 	handlers map[string]http.Handler // by route ID
+	// refusalTimeout bounds writing the gateway's own short responses.
+	refusalTimeout time.Duration
 }
 
 func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
@@ -101,7 +104,7 @@ func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &pipeline{router: rt, proxy: px, auth: g.auth, tenants: snap.Tenants, handlers: make(map[string]http.Handler)}
+	p := &pipeline{router: rt, proxy: px, auth: g.auth, tenants: snap.Tenants, handlers: make(map[string]http.Handler), refusalTimeout: snap.Limits.BodyIdleTimeout + refusalGrace}
 	for i := range snap.Routes {
 		r := &snap.Routes[i]
 		p.handlers[r.ID] = server.LimitBody(r.MaxBodyBytes, snap.Limits.BodyIdleTimeout, px.Handler(r))
@@ -112,7 +115,7 @@ func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
 func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A write deadline stays on the connection, so replace the one left by the
 	// previous request. The proxy sets a longer one for forwarded requests.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(errorWriteTimeout))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(p.refusalTimeout))
 
 	route, err := p.router.Match(r)
 	switch {
@@ -125,12 +128,20 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	observe.SetRoute(r.Context(), route.Tenant, route.ID)
 
-	subject := "addr:" + address(r)
 	switch route.Policy {
 	case config.PolicyPublic:
+		if !p.auth.withinLimit(w, r, route, "addr:"+address(r)) {
+			return
+		}
 	case config.PolicyProtected:
 		client, ok := p.auth.authenticate(w, r, p.tenants[route.Tenant])
 		if !ok {
+			return
+		}
+		// Token IDs come from the tenant's issuer and key IDs from the operator, so
+		// the same name may mean two clients. Limit before checking scopes, so that
+		// refused requests count too.
+		if !p.auth.withinLimit(w, r, route, string(client.Method)+":"+client.ID) {
 			return
 		}
 		if !client.HasScopes(route.Scopes) {
@@ -139,15 +150,11 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, http.StatusForbidden, apierr.CodeScope, "The credential lacks a scope this route needs.")
 			return
 		}
-		subject = "client:" + client.ID
 		r = r.WithContext(identity.NewContext(r.Context(), client))
 	default:
 		// Config already refuses unknown policies. Check again here so that a bug
 		// there cannot open a route (S-11).
 		apierr.Write(w, http.StatusForbidden, apierr.CodeForbidden, "Access denied.")
-		return
-	}
-	if !p.auth.withinLimit(w, r, route, subject) {
 		return
 	}
 	p.handlers[route.ID].ServeHTTP(w, r)

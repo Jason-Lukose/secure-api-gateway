@@ -180,14 +180,24 @@ func TestS04_CredentialsAreNotForwarded(t *testing.T) {
 				t.Errorf("backend received %s: %s", n, joined)
 			}
 		}
-		if got.Get("X-Gateway-Tenant") != "acme" || got.Get("X-Gateway-Client") != name || got.Get("X-Gateway-Scopes") != "orders:read" {
+		if got.Get("X-Gateway-Tenant") != "acme" || got.Get("X-Gateway-Client") != name || got.Get("X-Gateway-Scopes") != "orders:read" || got.Get("X-Gateway-Auth-Method") == "" {
 			t.Errorf("identity headers: %v", got)
 		}
 	}
 	// A public route has no verified caller, so it must not claim one.
-	wantStatus(t, f.do("GET", "http://api.acme.test/open", "X-Gateway-Client", "admin"), 200, "")
-	if got := <-f.received; got.Get("X-Gateway-Client") != "" {
+	// An API key sent by habit must not leak there either.
+	wantStatus(t, f.do("GET", "http://api.acme.test/open", "X-Gateway-Client", "admin", "X-Api-Key", f.key.Plaintext, "X_api.key", "k", "Authorization", "Basic own"), 200, "")
+	got := <-f.received
+	if got.Get("X-Gateway-Client") != "" {
 		t.Error("public route forwarded a caller's identity header")
+	}
+	for n := range got {
+		if strings.Contains(strings.ToLower(n), "api") {
+			t.Errorf("public route forwarded %s", n)
+		}
+	}
+	if got.Get("Authorization") != "Basic own" {
+		t.Error("the backend's own sign-in was removed")
 	}
 }
 
@@ -212,6 +222,8 @@ func TestS13_PipelineChecksTheTenantAgain(t *testing.T) {
 
 func TestS10_FailedAttemptsAreLimited(t *testing.T) {
 	f := newFixture(t, nil)
+	known := f.key.Plaintext
+	wantStatus(t, f.do("GET", orders, "X-Api-Key", known), 200, "")
 	var last *httptest.ResponseRecorder
 	for range 200 {
 		other, err := apikey.Generate()
@@ -227,6 +239,12 @@ func TestS10_FailedAttemptsAreLimited(t *testing.T) {
 	if n := int(f.lookups.Load()); n > failureLimit.Burst+5 {
 		t.Errorf("200 guesses caused %d database lookups", n)
 	}
+	// Someone behind the same address whose key is already known is not affected.
+	if w := f.do("GET", orders, "X-Api-Key", known); w.Code != 200 {
+		t.Errorf("a neighbour's guesses locked out a known key: %d", w.Code)
+	}
+	// Tokens share the block.
+	wantStatus(t, f.do("GET", orders, "Authorization", "Bearer guess"), 429, "rate_limited")
 	// Another address is not affected.
 	r := httptest.NewRequest("GET", orders, nil)
 	r.RemoteAddr = "203.0.113.10:1"
@@ -329,5 +347,48 @@ func TestAddress(t *testing.T) {
 		if got := address(&http.Request{RemoteAddr: in}); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestS14_RefusedScopesCountTowardsTheLimit(t *testing.T) {
+	f := newFixture(t, nil)
+	for range 3 {
+		wantStatus(t, f.do("GET", "http://api.acme.test/admin", "X-Api-Key", f.key.Plaintext), 403, "insufficient_scope")
+	}
+	wantStatus(t, f.do("GET", "http://api.acme.test/admin", "X-Api-Key", f.key.Plaintext), 429, "rate_limited")
+}
+
+type sameName struct{}
+
+func (sameName) Verify(context.Context, config.Tenant, string) (identity.Client, error) {
+	return identity.Client{Tenant: "acme", ID: "partner-1", Scopes: []string{"orders:read"}, Method: identity.MethodToken}, nil
+}
+
+func TestS14_SameNameInKeysAndTokensIsTwoClients(t *testing.T) {
+	f := newFixture(t, func(_ *fixture, d *Deps) { d.Tokens = sameName{} })
+	for range 4 {
+		f.do("GET", orders, "Authorization", "Bearer x")
+	}
+	wantStatus(t, f.do("GET", orders, "Authorization", "Bearer x"), 429, "rate_limited")
+	wantStatus(t, f.do("GET", orders, "X-Api-Key", f.key.Plaintext), 200, "")
+}
+
+func TestS10_UncheckableAttemptsAreLimited(t *testing.T) {
+	f := newFixture(t, func(_ *fixture, d *Deps) { d.Tokens = fakeTokens{err: identity.ErrUnavailable} })
+	counts := map[int]int{}
+	for range 300 {
+		counts[f.do("GET", orders, "Authorization", "Bearer junk").Code]++
+	}
+	if counts[429] < 150 || counts[503] < uncheckedLimit.Burst {
+		t.Errorf("statuses %v", counts)
+	}
+}
+
+// net/http reads a slow body before it sends a refusal, so the time to write must
+// be longer than the time to wait for that body.
+func TestS02_RefusalOutlivesASlowBody(t *testing.T) {
+	f := newFixture(t, nil)
+	if p := f.gw.current.Load(); p.refusalTimeout < f.snap.Limits.BodyIdleTimeout+time.Second {
+		t.Errorf("refusal timeout %v, body timeout %v", p.refusalTimeout, f.snap.Limits.BodyIdleTimeout)
 	}
 }
