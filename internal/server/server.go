@@ -30,6 +30,9 @@ func New(addr string, l config.Limits, h http.Handler) *http.Server {
 		IdleTimeout:         l.IdleTimeout,
 		MaxHeaderBytes:      l.MaxHeaderBytes,
 		MaxHeaderValueCount: l.MaxHeaderCount,
+		// Otherwise net/http answers "OPTIONS *" itself, with no request ID, no
+		// log line, and no deadline on the body.
+		DisableGeneralOptionsHandler: true,
 	}
 }
 

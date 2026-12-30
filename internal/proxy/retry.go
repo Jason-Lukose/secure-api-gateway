@@ -7,7 +7,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"sync"
 	"time"
 
@@ -18,7 +17,6 @@ const (
 	budgetBurst   = 10.0 // retries allowed before any traffic has earned more
 	budgetPerCall = 0.1  // each request earns a tenth of a retry: about 10% extra load
 	maxRetryDelay = 25 * time.Millisecond
-	drainLimit    = 4 << 10
 )
 
 // budget caps retries for one backend. Without it, a failing backend would get
@@ -47,14 +45,6 @@ func (b *budget) spend() bool {
 	return true
 }
 
-// charge records a retry that has already happened. It may push the budget below
-// zero, which blocks our own retries until traffic earns it back.
-func (b *budget) charge() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.tokens--
-}
-
 // retrier sends a request and repeats it at most once when that is safe.
 type retrier struct {
 	next   http.RoundTripper
@@ -64,40 +54,50 @@ type retrier struct {
 func (t *retrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.budget.earn()
 	if !safeToRepeat(req) {
-		blockTransportReplay(req)
-		return t.send(req)
+		if claimsIdempotent(req) {
+			req = withoutReplay(req)
+		}
+		return t.next.RoundTrip(req)
 	}
-	res, err := t.send(req)
+	res, err := t.next.RoundTrip(withoutReplay(req))
 	if !worthRetrying(req.Context(), res, err) || !t.budget.spend() {
 		return res, err
 	}
 	if res != nil {
-		// Drain a little so the connection can be reused, then discard it.
-		_, _ = io.CopyN(io.Discard, res.Body, drainLimit)
+		// Do not drain the body to save the connection: a failing backend may
+		// never finish sending it.
 		_ = res.Body.Close()
 	}
 	if err := sleep(req.Context(), rand.N(maxRetryDelay)); err != nil { //nolint:gosec // jitter, not a secret
 		return nil, err
 	}
 	observe.AddRetry(req.Context())
-	return t.send(req)
+	return t.next.RoundTrip(withoutReplay(req))
 }
 
-// send makes one attempt. http.Transport may repeat a request by itself when a
-// reused connection turns out to be dead. That is hidden from callers, so count
-// the connections it takes and charge the extra ones to the budget.
-func (t *retrier) send(req *http.Request) (*http.Response, error) {
-	conns := 0
-	ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) {
-			conns++
-			if conns > 1 {
-				t.budget.charge()
-				observe.AddRetry(req.Context())
-			}
-		},
-	})
-	return t.next.RoundTrip(req.WithContext(ctx))
+// withoutReplay stops http.Transport from repeating the request by itself. It
+// does so once for every dead connection in the pool, so a backend that crashes
+// on a request could receive it hundreds of times. A body the transport cannot
+// rewind disables that, and this one adds nothing to the request.
+func withoutReplay(req *http.Request) *http.Request {
+	if req.Body != nil && req.Body != http.NoBody {
+		return req // a caller's body cannot be rewound either
+	}
+	out := req.WithContext(req.Context()) // shallow copy: a RoundTripper must not change its input
+	out.Body = emptyBody{}
+	return out
+}
+
+type emptyBody struct{}
+
+func (emptyBody) Read([]byte) (int, error) { return 0, io.EOF }
+func (emptyBody) Close() error             { return nil }
+
+// claimsIdempotent reports whether the transport would treat an unsafe request as
+// repeatable. It checks that the header is present, as the transport does; an
+// empty value counts. We do not know that the backend honors the header.
+func claimsIdempotent(req *http.Request) bool {
+	return len(req.Header["Idempotency-Key"]) > 0 || len(req.Header["X-Idempotency-Key"]) > 0
 }
 
 func safeToRepeat(req *http.Request) bool {
@@ -110,22 +110,6 @@ func safeToRepeat(req *http.Request) bool {
 	}
 	return false
 }
-
-// blockTransportReplay stops http.Transport from repeating a body-less POST that
-// carries an Idempotency-Key. The transport trusts that header, but we do not
-// know whether the backend honors it. A body it cannot rewind disables replay.
-func blockTransportReplay(req *http.Request) {
-	if req.Body == nil || req.Body == http.NoBody {
-		if req.Header.Get("Idempotency-Key") != "" || req.Header.Get("X-Idempotency-Key") != "" {
-			req.Body = emptyBody{}
-		}
-	}
-}
-
-type emptyBody struct{}
-
-func (emptyBody) Read([]byte) (int, error) { return 0, io.EOF }
-func (emptyBody) Close() error             { return nil }
 
 // worthRetrying accepts failures that a second try could fix. Timeouts are left
 // out: the backend is already slow, and repeating the call adds to its load.

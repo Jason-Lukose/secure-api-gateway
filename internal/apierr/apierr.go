@@ -13,6 +13,8 @@ const RequestIDHeader = "X-Request-Id"
 // Stable error codes. Clients may depend on these, so do not rename them.
 const (
 	CodeBadPath        = "ambiguous_path"
+	CodeBadQuery       = "malformed_query"
+	CodeBadBody        = "malformed_body"
 	CodeNoRoute        = "no_route"
 	CodeForbidden      = "forbidden"
 	CodeBodyTooLarge   = "body_too_large"

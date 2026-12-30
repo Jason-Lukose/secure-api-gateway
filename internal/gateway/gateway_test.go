@@ -25,7 +25,12 @@ func start(t *testing.T, backend http.HandlerFunc, policy config.Policy) string 
 	t.Helper()
 	be := httptest.NewServer(backend)
 	t.Cleanup(be.Close)
-	u, err := url.Parse(be.URL)
+	return startWithBackend(t, be.URL, policy)
+}
+
+func startWithBackend(t *testing.T, backend string, policy config.Policy) string {
+	t.Helper()
+	u, err := url.Parse(backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,5 +157,56 @@ func TestS02_KeepAliveSurvivesOldDeadlines(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, res.Body)
 		time.Sleep(300 * time.Millisecond) // longer than BodyIdleTimeout
+	}
+}
+
+// net/http would answer "OPTIONS *" by itself, outside every limit and log.
+func TestS02_OptionsStarGoesThroughThePipeline(t *testing.T) {
+	addr := start(t, echo, config.PolicyPublic)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: "+host+"\r\nContent-Length: 100\r\n\r\n")
+	br := bufio.NewReader(c)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	if res.StatusCode != 400 || res.Header.Get("X-Request-Id") == "" {
+		t.Errorf("status %d, request ID %q", res.StatusCode, res.Header.Get("X-Request-Id"))
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Errorf("connection still open: %v", err)
+	}
+}
+
+// A client that is still connected must get a real answer when the backend is
+// down, even if its upload was slow.
+func TestGateway_BackendDownDuringSlowUpload(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := ln.Addr().String()
+	_ = ln.Close()
+	addr := startWithBackend(t, "http://"+dead, config.PolicyPublic)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = io.WriteString(c, "POST /orders HTTP/1.1\r\nHost: "+host+"\r\nContent-Length: 6\r\n\r\nabc")
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	if (res.StatusCode != 502 && res.StatusCode != 408) || !strings.Contains(string(b), "request_id") {
+		t.Fatalf("status %d body %q", res.StatusCode, b)
 	}
 }

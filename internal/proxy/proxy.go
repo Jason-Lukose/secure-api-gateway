@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -54,7 +55,7 @@ func New(routes []config.Route, log *slog.Logger) (*Proxy, error) {
 		if _, dup := p.handlers[r.ID]; dup {
 			return nil, fmt.Errorf("route %q: duplicate id", r.ID)
 		}
-		key := r.Backend.Scheme + "://" + r.Backend.Host
+		key := backendKey(r.Backend)
 		if budgets[key] == nil {
 			budgets[key] = newBudget()
 		}
@@ -81,6 +82,15 @@ func (p *Proxy) Close() {
 	for _, t := range p.transports {
 		t.CloseIdleConnections()
 	}
+}
+
+// backendKey gives every spelling of one backend address the same budget.
+func backendKey(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 func newTransport(t config.Timeouts) *http.Transport {
@@ -118,11 +128,17 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			pr.Out.Host = "" // send the backend's own host; the original is in X-Forwarded-Host
 			stripIdentityHeaders(pr.Out.Header)
 			pr.SetXForwarded()
+			// The caller's spelling may carry a fake port, so send the configured host.
+			pr.Out.Header.Set("X-Forwarded-Host", route.Host)
 			pr.Out.Header.Set(apierr.RequestIDHeader, observe.RequestID(pr.In.Context()))
 			// Continue our own trace. Callers cannot attach a backend to theirs.
 			propagation.TraceContext{}.Inject(pr.In.Context(), propagation.HeaderCarrier(pr.Out.Header))
 		},
 		ModifyResponse: func(res *http.Response) error {
+			if res.StatusCode == http.StatusSwitchingProtocols {
+				_ = res.Body.Close() // we never ask to upgrade, so this backend is misbehaving
+				return errUnexpectedUpgrade
+			}
 			ctx := res.Request.Context()
 			// The observe middleware owns this header on responses.
 			res.Header.Del(apierr.RequestIDHeader)
@@ -142,6 +158,12 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			return
 		case wantsUpgrade(r.Header):
 			apierr.Write(w, http.StatusNotImplemented, apierr.CodeUpgrade, "Protocol upgrades are not supported.")
+			return
+		}
+		// ReverseProxy silently drops query parameters it cannot parse, which could
+		// turn "delete these" into "delete everything". Refuse them instead.
+		if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+			apierr.Write(w, http.StatusBadRequest, apierr.CodeBadQuery, "The query string is malformed.")
 			return
 		}
 
@@ -200,9 +222,15 @@ func writeError(w http.ResponseWriter, r *http.Request, err error, log *slog.Log
 			w.Header().Set("Connection", "close")
 			apierr.Write(w, http.StatusRequestTimeout, apierr.CodeBodyTimeout, "Request body arrived too slowly.")
 			return
+		case bodyErr != nil && r.Context().Err() == nil:
+			w.Header().Set("Connection", "close")
+			apierr.Write(w, http.StatusBadRequest, apierr.CodeBadBody, "The request body is malformed.")
+			return
 		}
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
+	// Check err as well as the context. After a failed dial, net/http may cancel
+	// the context while the client is still there and waiting for an answer.
+	if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) {
 		w.WriteHeader(statusClientClosed)
 		return
 	}
@@ -225,7 +253,7 @@ type trackedBody struct {
 
 func (b *trackedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF {
+	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) {
 		b.mu.Lock()
 		b.err = err
 		b.mu.Unlock()
@@ -239,7 +267,10 @@ func (b *trackedBody) failure() error {
 	return b.err
 }
 
-var errResponseIdle = errors.New("backend stopped sending the response")
+var (
+	errResponseIdle      = errors.New("backend stopped sending the response")
+	errUnexpectedUpgrade = errors.New("backend switched protocols without being asked")
+)
 
 // idleBody cancels the request when one read from the backend takes too long. It
 // times only the read, so a slow client is not blamed on the backend.
