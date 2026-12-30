@@ -132,6 +132,7 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			pr.Out.URL.Host = route.Backend.Host
 			pr.Out.Host = "" // send the backend's own host; the original is in X-Forwarded-Host
 			stripIdentityHeaders(pr.Out.Header)
+			dropAPIKeys(pr.Out.Header)
 			if c, ok := identity.FromContext(pr.In.Context()); ok {
 				setClient(pr.Out.Header, c)
 			}
@@ -150,8 +151,9 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			ctx := res.Request.Context()
 			// The observe middleware owns this header on responses.
 			res.Header.Del(apierr.RequestIDHeader)
+			res.Trailer.Del(apierr.RequestIDHeader)
 			if c, ok := ctx.Value(callKey{}).(*call); ok {
-				res.Body = &idleBody{ReadCloser: res.Body, idle: route.Timeouts.ResponseIdle, cancel: c.cancel}
+				res.Body = &idleBody{ReadCloser: res.Body, idle: route.Timeouts.ResponseIdle, cancel: c.cancel, res: res}
 			}
 			return nil
 		},
@@ -286,12 +288,18 @@ type idleBody struct {
 	io.ReadCloser
 	idle   time.Duration
 	cancel context.CancelCauseFunc
+	res    *http.Response
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	timer := time.AfterFunc(b.idle, func() { b.cancel(errResponseIdle) })
 	defer timer.Stop()
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		// Trailers arrive with the end of the body. The request ID is ours alone.
+		b.res.Trailer.Del(apierr.RequestIDHeader)
+	}
+	return n, err
 }
 
 type bufferPool struct{ pool sync.Pool }

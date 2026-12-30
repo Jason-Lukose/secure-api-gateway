@@ -596,3 +596,37 @@ func TestProxy_ErrorsDoNotRevealBackendAddress(t *testing.T) {
 }
 
 func plainDialer(timeout time.Duration) *net.Dialer { return &net.Dialer{Timeout: timeout} }
+
+func TestS29_BackendTrailersCannotForgeTheRequestID(t *testing.T) {
+	for _, declared := range []bool{true, false} {
+		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			name := http.TrailerPrefix + "X-Request-Id"
+			if declared {
+				name = "X-Request-Id"
+				w.Header().Set("Trailer", name)
+			}
+			_, _ = io.WriteString(w, "body")
+			w.(http.Flusher).Flush()
+			w.Header().Set(name, "forged")
+		}))
+		u, _ := url.Parse(backend.URL)
+		route := config.Route{ID: "r", Host: "h", Backend: u, Timeouts: config.Timeouts{Connect: time.Second, FirstByte: time.Second, ResponseIdle: time.Second, Total: 5 * time.Second}}
+		p, err := New([]config.Route{route}, plainDialer, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		front := httptest.NewServer(p.Handler(&route))
+		res, err := http.Get(front.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if got, announced := res.Trailer["X-Request-Id"]; announced {
+			t.Errorf("declared=%v: trailer request ID %q", declared, got)
+		}
+		front.Close()
+		p.Close()
+		backend.Close()
+	}
+}
