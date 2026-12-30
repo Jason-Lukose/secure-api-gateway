@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -28,6 +28,10 @@ fmt: ## Format the code
 lint: ## Check formatting and run static analysis
 	$(TOOL) golangci-lint fmt --diff
 	$(TOOL) golangci-lint run
+	./scripts/check-threats.sh
+
+check-threats: ## Check that the threat model's test links are true
+	./scripts/check-threats.sh
 
 test: ## Run all tests with the race detector
 	go test -race $(TESTFLAGS) ./...
