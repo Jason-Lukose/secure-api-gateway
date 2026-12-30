@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,7 +21,10 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
-const shutdownGrace = 15 * time.Second
+const (
+	shutdownGrace = 15 * time.Second // for open requests to finish
+	cutoffGrace   = 5 * time.Second  // for cut-off requests to log, and to send traces
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -38,6 +42,7 @@ func run() error {
 		return fmt.Errorf("LOG_LEVEL: %w", err)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(log) // libraries that use the standard logger also write JSON
 
 	snap, err := config.Load(*path)
 	if err != nil {
@@ -63,6 +68,20 @@ func run() error {
 	}
 	log.Info("gateway listening", "addr", ln.Addr().String(), "routes", len(snap.Routes))
 
+	return errors.Join(serve(ctx, stop, srv, ln, shutdownGrace, log), flushTraces(flush))
+}
+
+// serve runs until ctx ends, then gives open requests up to grace to finish.
+// Requests still open after that are cut off, but they are still logged.
+func serve(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, grace time.Duration, log *slog.Logger) error {
+	var open sync.WaitGroup
+	next := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open.Add(1)
+		defer open.Done()
+		next.ServeHTTP(w, r)
+	})
+
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(ln) }()
 	select {
@@ -70,15 +89,32 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
+	stop() // a second signal now kills the process at once
 
 	log.Info("shutting down; finishing open requests")
-	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
-	err = srv.Shutdown(done)
+	err := srv.Shutdown(done)
+	if err != nil {
+		err = fmt.Errorf("some requests were cut off: %w", err)
+		_ = srv.Close() // cancels their contexts, so the handlers return and log
+		finished := make(chan struct{})
+		go func() { open.Wait(); close(finished) }()
+		select {
+		case <-finished:
+		case <-time.After(cutoffGrace):
+		}
+	}
 	if serveErr := <-failed; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, serveErr)
 	}
-	return errors.Join(err, flush(done))
+	return err
+}
+
+func flushTraces(flush func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cutoffGrace)
+	defer cancel()
+	return flush(ctx)
 }
 
 func envOr(name, fallback string) string {
