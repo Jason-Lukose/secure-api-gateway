@@ -26,9 +26,13 @@ func main() {
 	fmt.Println("| Target | Run | Requests | Rate/s | Failed | Dropped | p50 ms | p95 ms | p99 ms |")
 	fmt.Println("|---|---|---|---|---|---|---|---|---|")
 	direct := load(os.Args[1], "direct")
-	gateway := load(os.Args[1], "gateway")
-	fmt.Printf("\nAdded by the gateway (difference of medians): p50 **%.3f ms**, p95 **%.3f ms**, p99 **%.3f ms**\n",
-		gateway.Med-direct.Med, gateway.P95-direct.P95, gateway.P99-direct.P99)
+	var added string
+	for _, target := range []string{"gateway", "key"} {
+		r := load(os.Args[1], target)
+		added += fmt.Sprintf("\nAdded by `%s` (difference of medians): p50 **%.3f ms**, p95 **%.3f ms**, p99 **%.3f ms**\n",
+			target, r.Med-direct.Med, r.P95-direct.P95, r.P99-direct.P99)
+	}
+	fmt.Print(added)
 }
 
 // load prints every run for one target and returns the median of each metric.

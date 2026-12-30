@@ -58,7 +58,10 @@ secrets: ## Scan files and history for secrets
 	gitleaks dir . --redact
 	gitleaks git . --redact
 
-bench: ## Measure added latency (needs k6; RATE, DURATION, RUNS can be set)
+bench-limits: ## Measure limit accuracy across three instances (needs make up)
+	./bench/limits.sh
+
+bench: ## Measure added latency (needs k6 and make up; RATE, DURATION, RUNS can be set)
 	./bench/run.sh
 
 fuzz: ## Fuzz the router for 30 seconds

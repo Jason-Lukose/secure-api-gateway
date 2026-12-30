@@ -1,0 +1,4 @@
+# The public route alone, without a database: the setup measured in Milestone 1.
+listen: 127.0.0.1:8080
+routes:
+  - {id: bench-public, tenant: bench, host: api.bench.test, path_prefix: /public, policy: public, backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 100000000, burst: 1000000}}
