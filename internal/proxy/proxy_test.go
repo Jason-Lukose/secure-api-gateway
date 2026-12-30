@@ -178,17 +178,20 @@ func TestS04_CallerCannotFakeIdentityHeaders(t *testing.T) {
 	gw, _ := startGateway(t, testRoute(t, backend.URL))
 
 	req := newReq(t, "GET", gw.URL+"/orders?x=1", nil)
-	req.Host = "api.acme.test"
+	req.Host = "API.acme.test:99999"
 	faked := []string{
 		"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-User", "X-Forwarded-Port",
 		"X-Real-IP", "X-Client-IP", "True-Client-IP", "X-Original-URL", "X-Rewrite-URL", "X-HTTP-Method-Override",
 		"X-Gateway-Client", "X-Request-ID", "X-Remote-User", "Traceparent", "Tracestate", "Baggage",
+		"Client-IP", "X-Forwarded", "X-Original-Forwarded-For", "X-Original-URI", "X-Envoy-External-Address",
+		"X-Auth-Request-User", "Proxy",
 	}
 	for _, h := range faked {
 		req.Header.Set(h, "evil")
 	}
 	req.Header["X_Forwarded_For"] = []string{"evil"}
 	req.Header["x_real_ip"] = []string{"evil"}
+	req.Header["X-Forwarded.For"] = []string{"evil"}
 	req.Header.Set("X-Secret-Hop", "evil")
 	req.Header.Set("Connection", "X-Secret-Hop, X-Request-Id, X-Forwarded-For")
 	req.Header.Set("Proxy-Authorization", "evil")
@@ -384,68 +387,158 @@ func TestS05_DoesNotRetryTimeouts(t *testing.T) {
 	}
 }
 
-// dyingBackend answers the first request on each connection, then hangs up after
-// receiving a second one without answering. That triggers http.Transport's own
-// hidden retry.
-func dyingBackend(t *testing.T) (url string, received *atomic.Int32) {
-	t.Helper()
+// http.Transport repeats a request once per dead pooled connection. Our single
+// budgeted retry must be the only repeat, however many connections are waiting.
+func TestS05_TransportNeverReplays(t *testing.T) {
+	const pooled = 50
+	tests := []struct {
+		name, method string
+		header       http.Header
+		want         int32 // most copies the backend may receive
+	}{
+		{"GET", "GET", nil, 2},
+		{"POST", "POST", nil, 1},
+		{"POST with key", "POST", http.Header{"Idempotency-Key": {"k"}}, 1},
+		{"POST with empty key", "POST", http.Header{"Idempotency-Key": {""}}, 1},
+		{"DELETE with empty X- key", "DELETE", http.Header{"X-Idempotency-Key": {""}}, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var crashes, waiting atomic.Int32
+			release := make(chan struct{})
+			backend := startBackend(t, func(_ http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/crash" {
+					crashes.Add(1)
+					panic(http.ErrAbortHandler) // closes the connection without answering
+				}
+				if waiting.Add(1) == pooled {
+					close(release)
+				}
+				<-release
+			})
+			gw, _ := startGateway(t, testRoute(t, backend.URL))
+			var wg sync.WaitGroup
+			for range pooled { // held open together, so each needs its own connection
+				wg.Go(func() {
+					if res, err := http.Get(gw.URL + "/warm"); err == nil {
+						_ = res.Body.Close()
+					}
+				})
+			}
+			wg.Wait()
+			req := newReq(t, tc.method, gw.URL+"/crash", nil)
+			for k, v := range tc.header {
+				req.Header[k] = v
+			}
+			res, _ := do(t, req)
+			if n := crashes.Load(); n < 1 || n > tc.want || res.StatusCode != http.StatusBadGateway {
+				t.Fatalf("backend received %d copies, want at most %d; status %d", n, tc.want, res.StatusCode)
+			}
+		})
+	}
+}
+
+func TestS05_StalledErrorBodyDoesNotDelayRetry(t *testing.T) {
+	var calls atomic.Int32
+	stop := make(chan struct{})
+	backend := startBackend(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "partial")
+			w.(http.Flusher).Flush()
+			<-stop
+		}
+	})
+	defer close(stop)
+	gw, _ := startGateway(t, testRoute(t, backend.URL))
+	begin := time.Now()
+	res, _ := do(t, newReq(t, "GET", gw.URL, nil))
+	if res.StatusCode != 200 || time.Since(begin) > 2*time.Second {
+		t.Fatalf("status %d after %v", res.StatusCode, time.Since(begin))
+	}
+}
+
+func TestS05_OneBudgetPerBackendAddress(t *testing.T) {
+	keys := map[string]bool{}
+	for _, s := range []string{"http://localhost", "http://LOCALHOST:80", "http://Localhost:80/"} {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[backendKey(u)] = true
+	}
+	if len(keys) != 1 {
+		t.Fatalf("one backend has %d budgets: %v", len(keys), keys)
+	}
+}
+
+func TestProxy_QueryIsForwardedExactlyOrRefused(t *testing.T) {
+	var got atomic.Value
+	backend := startBackend(t, func(_ http.ResponseWriter, r *http.Request) { got.Store(r.URL.RawQuery) })
+	gw, _ := startGateway(t, testRoute(t, backend.URL))
+	for query, want := range map[string]int{
+		"ids=1;2&confirm=yes": 400, "note=100%&z=1": 400,
+		"z=1&a=2&a=1&empty=&x=%2F+y": 200,
+	} {
+		got.Store("not called")
+		res, _ := do(t, newReq(t, "DELETE", gw.URL+"/orders?"+query, nil))
+		if res.StatusCode != want {
+			t.Errorf("%q: status %d, want %d", query, res.StatusCode, want)
+		}
+		if want == 200 && got.Load() != query || want == 400 && got.Load() != "not called" {
+			t.Errorf("%q: backend saw %q", query, got.Load())
+		}
+	}
+}
+
+func TestProxy_CallerFaultsAreNotBlamedOnBackend(t *testing.T) {
+	backend := startBackend(t, func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) })
+	gw, _ := startGateway(t, testRoute(t, backend.URL))
+	c, err := net.Dial("tcp", gw.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nhello\r\n0\r\n\r\n")
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(res.Body); res.StatusCode != 400 || !strings.Contains(string(b), apierr.CodeBadBody) {
+		t.Fatalf("status %d: %s", res.StatusCode, b)
+	}
+}
+
+func TestProxy_UnrequestedUpgradeClosesConnection(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	received = new(atomic.Int32)
+	defer ln.Close()
+	closed := make(chan struct{})
 	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				br := bufio.NewReader(c)
-				for i := range 2 {
-					req, err := http.ReadRequest(br)
-					if err != nil {
-						return
-					}
-					_, _ = io.Copy(io.Discard, req.Body)
-					received.Add(1)
-					if i == 0 {
-						_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-					}
-				}
-			}()
+		c, err := ln.Accept()
+		if err != nil {
+			return
 		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := http.ReadRequest(br); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = br.ReadByte() // returns when the gateway hangs up
+		close(closed)
 	}()
-	return "http://" + ln.Addr().String(), received
-}
-
-func TestS05_TransportCannotReplayPOST(t *testing.T) {
-	backend, received := dyingBackend(t)
-	gw, _ := startGateway(t, testRoute(t, backend))
-	do(t, newReq(t, "GET", gw.URL, nil)) // leaves a connection in the pool
-	req := newReq(t, "POST", gw.URL, nil)
-	req.Header.Set("Idempotency-Key", "k")
-	res, _ := do(t, req)
-	if n := received.Load(); n != 2 || res.StatusCode != http.StatusBadGateway {
-		t.Fatalf("backend received %d requests (want 2: one GET, one POST), status %d", n, res.StatusCode)
+	gw, _ := startGateway(t, testRoute(t, "http://"+ln.Addr().String()))
+	if res, _ := do(t, newReq(t, "POST", gw.URL, nil)); res.StatusCode != http.StatusBadGateway {
+		t.Errorf("status %d", res.StatusCode)
 	}
-}
-
-func TestS05_HiddenTransportRetryIsCharged(t *testing.T) {
-	backend, received := dyingBackend(t)
-	gw, p := startGateway(t, testRoute(t, backend))
-	do(t, newReq(t, "GET", gw.URL, nil))
-	res, _ := do(t, newReq(t, "GET", gw.URL, nil))
-	if res.StatusCode != 200 || received.Load() != 3 {
-		t.Fatalf("status %d after %d backend requests, want 200 after 3", res.StatusCode, received.Load())
-	}
-	b := p.budgets["r1"]
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.tokens > budgetBurst-1+budgetPerCall {
-		t.Fatalf("budget is %.1f; the transport's own retry was not charged", b.tokens)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("backend connection left open")
 	}
 }
 
