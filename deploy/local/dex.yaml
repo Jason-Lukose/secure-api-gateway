@@ -1,0 +1,36 @@
+# Sign-in for the console, on this machine only. Everything here is made up, and
+# everything is forgotten when the container stops.
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556 # inside the container; compose.yaml publishes it on loopback only
+oauth2:
+  responseTypes: [code]
+  skipApprovalScreen: true
+expiry:
+  idTokens: 5m
+staticClients:
+  - id: console-local
+    name: Admin console (local)
+    secret: local-console-only
+    redirectURIs: [http://localhost:8090/auth/callback]
+enablePasswordDB: true
+# The password of every user is: local-only-password
+staticPasswords:
+  - email: admin@acme.test
+    username: Acme admin
+    userID: 00000000-0000-4000-8000-000000000001
+    hash: $2y$10$dkOyOMd/pwoF1bipTk4QfOSCRHaFuwI6JFVgv4FPuD1MxgWcEc6Nu
+  - email: viewer@acme.test
+    username: Acme viewer
+    userID: 00000000-0000-4000-8000-000000000002
+    hash: $2y$10$HBCdeHVjQlUHPhfNrmk.7OKcApuz109ozAjwaXQZIjvpdyQ/SJsuG
+  - email: admin@globex.test
+    username: Globex admin
+    userID: 00000000-0000-4000-8000-000000000003
+    hash: $2y$10$W9mnsZjfnyH4zSw3QLLm3OSqHOBzlUn49NcqUbWK23.MtEV.F1y6S
+  - email: stranger@acme.test # nobody invites this one
+    username: Stranger
+    userID: 00000000-0000-4000-8000-000000000004
+    hash: $2y$10$mp/UfHrpSO3XSx7WkFa1augXDQopinzxMze2BhVfoytI8G977o1em

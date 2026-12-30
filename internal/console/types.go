@@ -113,7 +113,7 @@ type Change struct {
 
 // Store is what the console needs. Everything except SignIn, Session, and SignOut
 // is limited to one tenant: anything of another tenant is ErrNotFound. Methods that
-// take a Change also refuse, in SQL, a user who is no longer an admin.
+// take a Change also refuse, in SQL, a user who is no longer an admin: ErrNotInvited.
 type Store interface {
 	// SignIn finds the invited user and opens a session. The first sign-in stores
 	// the subject. After that, a different subject with the same email address is

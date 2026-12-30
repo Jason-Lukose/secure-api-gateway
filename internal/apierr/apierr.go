@@ -40,6 +40,14 @@ const (
 	CodeDeliveryPending   = "delivery_pending"
 	CodeEndpointDisabled  = "endpoint_disabled"
 	CodeIdempotencyReused = "idempotency_key_reused"
+
+	// The admin API of the console.
+	CodeNotSignedIn       = "not_signed_in"
+	CodeAlreadyExists     = "already_exists"
+	CodeHostNotAssigned   = "host_not_assigned"
+	CodeClientDisabled    = "client_disabled"
+	CodeConflict          = "conflict"
+	CodeConsoleStoreError = "unavailable"
 )
 
 type body struct {

@@ -108,7 +108,7 @@ paths:
   /traffic:
     get:
       operationId: traffic
-      parameters: [{ $ref: "#/components/parameters/range" }, { name: route, in: query, schema: { type: string }, description: Empty for all }]
+      parameters: [{ $ref: "#/components/parameters/range" }, { name: route, in: query, schema: { type: string }, description: "Empty for all. `_gateway` is the webhook API" }]
       responses: { "200": { description: One point for each step, content: { application/json: { schema: { type: object, required: [step_seconds, points], properties: { step_seconds: { type: integer }, points: { type: array, items: { $ref: "#/components/schemas/TrafficPoint" } } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /webhook-stats:
     get:
@@ -128,7 +128,8 @@ components:
       description: |
         401 `not_signed_in`; 403 `forbidden`; 404 `not_found`; 400 `invalid_request`,
         whose message says what is wrong; 409 `already_exists`, `host_not_assigned`,
-        `client_disabled`, or `conflict`; 413 `body_too_large`; 503 `unavailable`
+        `client_disabled`, or `conflict`; 405 `method_not_allowed`; 408 `body_timeout`;
+        413 `body_too_large`; 500 `internal_error`; 503 `unavailable`
       content:
         application/json:
           schema:
