@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: run down smoke help setup build fmt lint test vuln secrets
+.PHONY: bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -38,3 +38,6 @@ vuln: ## Check dependencies for known vulnerabilities
 secrets: ## Scan files and history for secrets
 	gitleaks dir . --redact
 	gitleaks git . --redact
+
+bench: ## Measure added latency (needs k6; RATE, DURATION, RUNS can be set)
+	./bench/run.sh
