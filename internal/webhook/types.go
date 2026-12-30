@@ -44,6 +44,7 @@ const (
 	DisabledGone       DisabledReason = "gone"        // it answered 410
 	DisabledFailing    DisabledReason = "failing"     // it failed for too long
 	DisabledByOperator DisabledReason = "by_operator" // the client was turned off
+	DisabledByCompany  DisabledReason = "by_company"  // an admin did it in the console; the partner cannot undo it
 )
 
 // State of a delivery.

@@ -79,6 +79,7 @@ type Route struct {
 	RateLimit    RateLimit // per client on protected routes, per address on public ones
 	RedisDown    RedisDown
 	Backend      *url.URL
+	HealthPath   string // optional: asked regularly; while it fails, the route answers 503 (S-06)
 	MaxBodyBytes int64
 	Timeouts     Timeouts
 }

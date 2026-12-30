@@ -153,3 +153,56 @@ Environment: `WEBHOOK_SEALING_KEY` for the gateway and the worker. `WORKER_DATAB
 ID prefixes: `we_` endpoint, `ws_` secret, `evt_` event, `dlv_` delivery. Stopping the worker can take 20 seconds, so give it at least 30 before killing it.
 
 Worker numbers: 10 s for one attempt, lease 60 s, 4 running attempts for each endpoint, 16 for each tenant, 64 in total. Waits between the 8 tries: 5 s, 30 s, 2 min, 10 min, 1 h, 4 h, 10 h, each spread by up to 20% either way. Events are kept for 30 days. An endpoint is turned off after at least 20 failures in a row over at least 24 hours, or at once after a 410.
+
+# Package contracts for Milestone 4
+
+The admin API is `docs/api/admin.yaml`. Shared Go types are in `internal/console/types.go` and `internal/traffic/types.go`.
+
+```go
+// internal/console
+type Config struct {
+	URL          string // public address of the console, such as http://localhost:8090; no path
+	Issuer       string // OpenID Connect issuer; https, or http on loopback
+	ClientID, ClientSecret string
+	Static       fs.FS // the exported pages; nil: the API only
+}
+func New(ctx context.Context, cfg Config, st Store, log *slog.Logger) (http.Handler, error)
+// Serves GET /auth/login, GET /auth/callback, POST /auth/logout, /api/v1/..., GET /healthz, and the pages.
+// A refused sign-in redirects to /signin?error=not_invited or /signin?error=failed.
+
+// internal/store
+func OpenConsole(ctx context.Context, consoleURL string) (*ConsoleStore, error) // role gateway_console; a console.Store with Close
+func (*Store) AddTraffic(ctx context.Context, rows []traffic.Row) error         // role gateway_app; a traffic.Sink
+func OpenAdmin(ctx context.Context, adminURL, operator string) (*Admin, error)  // operator goes into the audit log as "operator:<name>"
+func (*Admin) InviteUser(ctx context.Context, tenant, issuer, email string, role console.Role) error
+func (*Admin) RemoveUser(ctx context.Context, tenant, email string) error       // also ends their sessions
+func (*Admin) SetUserRole(ctx context.Context, tenant, email string, role console.Role) error
+
+// internal/traffic
+func NewRecorder(sink Sink, log *slog.Logger) *Recorder
+func (*Recorder) Record(tenant, route string, status int, limited bool, d time.Duration) // never blocks
+func (*Recorder) Run(ctx context.Context) // saves every 10 seconds, and once more when ctx ends
+
+// internal/observe
+type Done struct { Tenant, Route string; Status int; Limited bool; Duration time.Duration }
+func SetLimited(ctx context.Context)      // the gateway's own rate limit refused this request
+// Middleware gets one more argument: done func(Done), nil for none, called once after each request with a matched route
+
+// internal/netguard. An allow-list entry is a CIDR, optionally with a port: "127.0.0.1/32" or "10.8.0.2/32:9444"
+func ParseAllowList(s string) ([]Allowed, error)
+func New(allow []Allowed) *Guard
+
+// internal/proxy
+type BackendTLS interface { For(tenant string, backend *url.URL) (*tls.Config, bool) } // read for every new connection
+func LoadBackendTLS(path string, log *slog.Logger) (*CertStore, error)
+```
+
+Programs and environment:
+
+- `cmd/console`: `CONSOLE_DATABASE_URL`, `CONSOLE_LISTEN` (loopback unless `CLOUD_RUN=true`), `CONSOLE_URL`, `CONSOLE_STATIC_DIR` (optional), `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`. Local port 8090.
+- `cmd/gateway`: `BACKEND_TLS_FILE` (optional). `CLOUD_RUN=true` allows any listen address, takes the caller's address from the last `X-Forwarded-For` entry, and turns off the cap for each address. Never set it when callers can reach the port directly.
+- `cmd/samplebackend`: `BACKEND_TLS_DIR` (optional) adds a second listener on 127.0.0.1:9444 that demands a client certificate.
+- `gatewayctl user-invite -tenant T -email E -role admin|viewer -issuer URL`, `user-remove`, `user-role`.
+- Dex runs in the `dex` service of `compose.yaml` at http://127.0.0.1:5556/dex, with made-up users `admin@acme.test`, `viewer@acme.test`, and `admin@globex.test`.
+
+The route file and the `routes` table get `health_path`. `gatewayctl apply` also assigns the hosts in the file to their tenants (`tenant_hosts`).

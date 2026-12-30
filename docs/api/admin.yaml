@@ -1,0 +1,196 @@
+openapi: 3.1.1
+info:
+  title: Secure API Gateway - admin API
+  version: 0.1.0
+  description: |
+    Used by the console only, on the console's own address, with its session cookie.
+    Not a public API: it may change without notice.
+
+    The tenant always comes from the session, never from the request. A viewer may
+    use GET only; anything else is 403 `forbidden`. Requests that change something
+    must come from the console's own pages (checked by Origin and Sec-Fetch-Site).
+    Lists that take `cursor` return `next_cursor`, which is null on the last page.
+    Request bodies are JSON up to 64 KiB, and unknown fields are refused.
+  license: { name: All rights reserved, identifier: LicenseRef-Proprietary }
+servers: [{ url: /api/v1 }]
+security: [{ session: [] }]
+paths:
+  /me:
+    get: { operationId: me, responses: { "200": { description: Who is signed in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /users:
+    get: { operationId: listUsers, responses: { "200": { description: People with access, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/User" } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /hosts:
+    get: { operationId: listHosts, responses: { "200": { description: Hosts the operator assigned, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { type: string } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /routes:
+    get: { operationId: listRoutes, responses: { "200": { description: All routes, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/Route" } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      operationId: createRoute
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }
+      responses: { "201": { description: Created. Gateways use it within 5 seconds, content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /routes/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    put:
+      operationId: updateRoute
+      description: Replaces the whole route. The `id` in the body must match
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }
+      responses: { "200": { description: Changed, content: { application/json: { schema: { $ref: "#/components/schemas/Route" } } } }, default: { $ref: "#/components/responses/Error" } }
+    delete: { operationId: deleteRoute, responses: { "204": { description: Deleted }, default: { $ref: "#/components/responses/Error" } } }
+  /clients:
+    get: { operationId: listClients, responses: { "200": { description: All clients, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/Client" } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      operationId: createClient
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [id], properties: { id: { type: string } } } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Client" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /clients/{id}/disable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: disableClient, description: Refuses its keys and stops its webhooks, responses: { "204": { description: Turned off }, default: { $ref: "#/components/responses/Error" } } }
+  /clients/{id}/enable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: enableClient, description: Its endpoints stay off until someone turns them on, responses: { "204": { description: Turned on }, default: { $ref: "#/components/responses/Error" } } }
+  /keys:
+    get: { operationId: listKeys, responses: { "200": { description: All keys without the keys themselves, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: "#/components/schemas/Key" } } } } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      operationId: createKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client_id, scopes, expires_at]
+              properties:
+                client_id: { type: string }
+                scopes: { type: array, minItems: 1, items: { type: string } }
+                expires_at: { type: [string, "null"], format: date-time, description: "null: it does not expire" }
+      responses:
+        "201":
+          description: Created. `key` is shown this one time
+          content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Key" }, { type: object, required: [key], properties: { key: { type: string } } }] } } }
+        default: { $ref: "#/components/responses/Error" }
+  /keys/{id}/revoke:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: revokeKey, description: Gateways refuse it within 10 seconds, responses: { "204": { description: Revoked }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook-endpoints:
+    get:
+      operationId: listEndpoints
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses: { "200": { description: Endpoints of all clients, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: "#/components/schemas/Endpoint" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /webhook-endpoints/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    delete: { operationId: deleteEndpoint, description: Also deletes its deliveries, responses: { "204": { description: Deleted }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook-endpoints/{id}/disable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: disableEndpoint, responses: { "200": { description: Turned off, content: { application/json: { schema: { $ref: "#/components/schemas/Endpoint" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook-endpoints/{id}/enable:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: enableEndpoint, responses: { "200": { description: Turned on, content: { application/json: { schema: { $ref: "#/components/schemas/Endpoint" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /deliveries:
+    get:
+      operationId: listDeliveries
+      parameters:
+        - { name: endpoint_id, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { enum: [pending, succeeded, failed] } }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+      responses: { "200": { description: Newest first, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: "#/components/schemas/Delivery" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /deliveries/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get: { operationId: getDelivery, responses: { "200": { description: With its attempts, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Delivery" }, { type: object, required: [attempt_log], properties: { attempt_log: { type: array, items: { $ref: "#/components/schemas/Attempt" } } } }] } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /deliveries/{id}/replay:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    post: { operationId: replayDelivery, responses: { "202": { description: Will be sent again, content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /audit:
+    get:
+      operationId: listAudit
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses: { "200": { description: Newest first, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /traffic:
+    get:
+      operationId: traffic
+      parameters: [{ $ref: "#/components/parameters/range" }, { name: route, in: query, schema: { type: string }, description: Empty for all }]
+      responses: { "200": { description: One point for each step, content: { application/json: { schema: { type: object, required: [step_seconds, points], properties: { step_seconds: { type: integer }, points: { type: array, items: { $ref: "#/components/schemas/TrafficPoint" } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /webhook-stats:
+    get:
+      operationId: webhookStats
+      parameters: [{ $ref: "#/components/parameters/range" }]
+      responses: { "200": { description: One point for each step, content: { application/json: { schema: { type: object, required: [step_seconds, points], properties: { step_seconds: { type: integer }, points: { type: array, items: { type: object, required: [at, succeeded, failed], properties: { at: { type: string, format: date-time }, succeeded: { type: integer }, failed: { type: integer } } } } } } } } }, default: { $ref: "#/components/responses/Error" } }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: __Host-session }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+    cursor: { name: cursor, in: query, schema: { type: string } }
+    range: { name: range, in: query, description: "1h in steps of 1 minute, 24h of 15 minutes, 7d of 2 hours", schema: { enum: [1h, 24h, 7d], default: 1h } }
+  responses:
+    Error:
+      description: |
+        401 `not_signed_in`; 403 `forbidden`; 404 `not_found`; 400 `invalid_request`,
+        whose message says what is wrong; 409 `already_exists`, `host_not_assigned`,
+        `client_disabled`, or `conflict`; 413 `body_too_large`; 503 `unavailable`
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, request_id]
+            properties:
+              error: { type: object, required: [code, message], properties: { code: { type: string }, message: { type: string } } }
+              request_id: { type: string }
+  schemas:
+    Me: { type: object, required: [email, role, tenant], properties: { email: { type: string }, role: { enum: [admin, viewer] }, tenant: { type: string } } }
+    User: { type: object, required: [id, email, role, signed_in, created_at], properties: { id: { type: string }, email: { type: string }, role: { enum: [admin, viewer] }, signed_in: { type: boolean }, created_at: { type: string, format: date-time } } }
+    Client: { type: object, required: [id, created_at, disabled_at], properties: { id: { type: string }, created_at: { type: string, format: date-time }, disabled_at: { type: [string, "null"], format: date-time } } }
+    Key:
+      type: object
+      required: [id, client_id, scopes, created_at, expires_at, revoked_at]
+      properties: { id: { type: string, description: The public part of the key }, client_id: { type: string }, scopes: { type: array, items: { type: string } }, created_at: { type: string, format: date-time }, expires_at: { type: [string, "null"], format: date-time }, revoked_at: { type: [string, "null"], format: date-time } }
+    Route:
+      type: object
+      additionalProperties: false
+      required: [id, host, path_prefix, policy, backend]
+      description: Fields left out get the defaults of the route file. Responses hold every field
+      properties:
+        id: { type: string }
+        host: { type: string, description: One of /hosts }
+        path_prefix: { type: string }
+        policy: { enum: [public, protected] }
+        scopes: { type: array, items: { type: string } }
+        rate_per_minute: { type: integer }
+        rate_burst: { type: integer }
+        redis_down: { enum: [auto, strict, local] }
+        backend: { type: string, description: "Origin, such as https://orders.example.com. No user name or password" }
+        health_path: { type: string, description: Empty for no health check }
+        max_body_bytes: { type: integer }
+        connect_timeout_ms: { type: integer }
+        first_byte_timeout_ms: { type: integer }
+        response_idle_timeout_ms: { type: integer }
+        total_timeout_ms: { type: integer }
+    Endpoint:
+      type: object
+      required: [id, client_id, url, event_types, enabled, disabled_reason, failing_since, created_at]
+      properties:
+        id: { type: string }
+        client_id: { type: string }
+        url: { type: string }
+        event_types: { type: array, items: { type: string } }
+        enabled: { type: boolean }
+        disabled_reason: { type: [string, "null"], enum: [by_owner, by_operator, by_company, gone, failing, null] }
+        failing_since: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    Delivery:
+      type: object
+      required: [id, client_id, event_id, event_type, endpoint_id, state, attempts, next_attempt_at, created_at]
+      properties: { id: { type: string }, client_id: { type: string }, event_id: { type: string }, event_type: { type: string }, endpoint_id: { type: string }, state: { enum: [pending, succeeded, failed] }, attempts: { type: integer }, next_attempt_at: { type: [string, "null"], format: date-time }, created_at: { type: string, format: date-time } }
+    Attempt:
+      type: object
+      required: [number, replay, started_at, duration_ms, status_code, result]
+      properties: { number: { type: integer }, replay: { type: boolean }, started_at: { type: string, format: date-time }, duration_ms: { type: [integer, "null"] }, status_code: { type: [integer, "null"] }, result: { type: string, description: "As in the webhook API: success, unknown, bad_status, ..." } }
+    AuditEntry:
+      type: object
+      required: [id, at, actor, action, target, details, request_id]
+      properties: { id: { type: string }, at: { type: string, format: date-time }, actor: { type: string }, action: { type: string }, target: { type: string }, details: { type: object }, request_id: { type: [string, "null"] } }
+    TrafficPoint:
+      type: object
+      required: [at, requests, errors, refused, limited, p50_ms, p95_ms]
+      properties: { at: { type: string, format: date-time }, requests: { type: integer }, errors: { type: integer }, refused: { type: integer }, limited: { type: integer }, p50_ms: { type: [number, "null"] }, p95_ms: { type: [number, "null"] } }
