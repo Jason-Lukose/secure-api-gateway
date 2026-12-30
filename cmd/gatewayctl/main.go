@@ -26,6 +26,8 @@ const usage = `usage:
   gatewayctl migrate                                  create or update the tables
   gatewayctl apply  -f FILE                           replace the routes of each tenant in FILE
   gatewayctl client-create -tenant T -client C
+  gatewayctl client-disable -tenant T -client C       refuse its keys and stop its webhooks
+  gatewayctl client-enable  -tenant T -client C
   gatewayctl key-create    -tenant T -client C -scopes a,b [-expires 720h]
   gatewayctl key-list      -tenant T
   gatewayctl key-revoke    -tenant T -key ID
@@ -80,6 +82,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer, getenv func(
 	}
 	commands := map[string]func(context.Context, *store.Admin, options, io.Writer, *slog.Logger) error{
 		"apply": apply, "client-create": clientCreate,
+		"client-disable": clientSwitch(false), "client-enable": clientSwitch(true),
 		"key-create": keyCreate, "key-list": keyList, "key-revoke": keyRevoke,
 	}
 	cmd, ok := commands[args[0]]
@@ -130,6 +133,21 @@ func clientCreate(ctx context.Context, a *store.Admin, o options, _ io.Writer, l
 	}
 	log.Info("client created", "tenant", o.tenant, "client", o.client)
 	return nil
+}
+
+// clientSwitch turns a whole client off or on. Revoking its keys alone would leave
+// its webhooks running.
+func clientSwitch(enabled bool) func(context.Context, *store.Admin, options, io.Writer, *slog.Logger) error {
+	return func(ctx context.Context, a *store.Admin, o options, _ io.Writer, log *slog.Logger) error {
+		if !config.ValidName(o.client) {
+			return errors.New("-client is missing or not valid")
+		}
+		if err := a.SetClientEnabled(ctx, o.tenant, o.client, enabled); err != nil {
+			return err
+		}
+		log.Info("client switched", "tenant", o.tenant, "client", o.client, "enabled", enabled)
+		return nil
+	}
 }
 
 func keyCreate(ctx context.Context, a *store.Admin, o options, out io.Writer, log *slog.Logger) error {

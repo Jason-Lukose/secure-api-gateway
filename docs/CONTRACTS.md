@@ -118,3 +118,38 @@ func LimitListener(ln net.Listener, max int) net.Listener
 Order for one request: route match (chooses the tenant) -> refuse an address with too many failed attempts -> authenticate -> rate limit -> scopes -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.
 
 A blocked address may still use credentials that are already cached. Public routes also drop API keys, but pass `Authorization` through: it belongs to the backend there. `Snapshot` returns stored rows as they are; `config.CheckTenant` applies the route file's rules to each tenant.
+
+# Package contracts for Milestone 3
+
+The wire contract is `docs/api/openapi.yaml`. Shared Go types and interfaces are in `internal/webhook/types.go`.
+
+```go
+// internal/webhook
+func NewID(prefix string) string                               // "evt_" + 26 lower-case base32 characters
+func NewSecret() (plaintext string, err error)                 // "whsec_" + base64 of 32 random bytes
+func Sign(plaintext, eventID string, at time.Time, body []byte) (string, error) // "v1,<base64>"
+func CheckURL(raw string, allowHTTP bool) error                // https on 443 or 8443; allowHTTP also permits http and any port, for local use
+type Sealer struct{ ... }
+func ParseSealer(keys string) (*Sealer, error)                 // comma-separated base64 32-byte keys: the first seals, all open
+func (*Sealer) Seal(tenant, endpointID, secretID, plaintext string) ([]byte, error)
+func (*Sealer) Open(tenant, endpointID, secretID string, sealed []byte) (string, error)
+type Worker struct{ ... }
+func NewWorker(q Queue, s *Sealer, dial func(time.Duration) *net.Dialer, log *slog.Logger) *Worker
+// Worker.AllowHTTP: set from WEBHOOK_ALLOW_HTTP; the URL is checked again before each attempt
+func (*Worker) Run(ctx context.Context)                        // returns after running attempts have finished
+
+// internal/store
+func (*Store) Webhooks() webhook.Store                         // role gateway_app
+func OpenWorker(ctx context.Context, workerURL string) (*WorkerStore, error) // role gateway_worker; a webhook.Queue with Close
+
+// internal/platform
+func New(st webhook.Store, s *webhook.Sealer, allowHTTP bool, log *slog.Logger) http.Handler
+// Serves /_gateway/v1. The gateway has already signed the caller in, applied the rate
+// limit, and capped the body. The client is in identity.FromContext.
+```
+
+Environment: `WEBHOOK_SEALING_KEY` for the gateway and the worker. `WORKER_DATABASE_URL`, `GATEWAY_ALLOW_PRIVATE`, and `WEBHOOK_ALLOW_HTTP=true` (local only) for the worker; `WEBHOOK_ALLOW_HTTP` for the gateway too.
+
+ID prefixes: `we_` endpoint, `ws_` secret, `evt_` event, `dlv_` delivery. Stopping the worker can take 20 seconds, so give it at least 30 before killing it.
+
+Worker numbers: 10 s for one attempt, lease 60 s, 4 running attempts for each endpoint, 16 for each tenant, 64 in total. Waits between the 8 tries: 5 s, 30 s, 2 min, 10 min, 1 h, 4 h, 10 h, each spread by up to 20% either way. Events are kept for 30 days. An endpoint is turned off after at least 20 failures in a row over at least 24 hours, or at once after a 410.

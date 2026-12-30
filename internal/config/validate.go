@@ -220,6 +220,8 @@ func (p *problems) pathPrefix(field, prefix string) string {
 		return reject(`must not contain "//"`)
 	case strings.Contains(prefix, ".."), strings.Contains(prefix+"/", "/./"):
 		return reject(`must not contain ".." or a "." segment`)
+	case Reserved(prefix):
+		return reject("is reserved for the gateway")
 	case prefix == "/":
 		return prefix
 	}

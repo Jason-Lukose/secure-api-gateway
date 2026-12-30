@@ -1,0 +1,346 @@
+openapi: 3.1.1
+info:
+  title: Secure API Gateway - webhook API
+  version: 1.0.0
+  description: |
+    Partners use this API to manage where they receive events. A company's own
+    backend uses it to publish them.
+
+    Send requests to the host of the company's API, for example
+    `https://api.acme.example/_gateway/v1/webhook-endpoints`. Everything outside
+    `/_gateway/` is the company's API and is not described here.
+
+    Sign in with an API key. Access tokens work for the company's API but not here.
+    The limit is 600 requests per minute, with a burst of 60, for each client.
+  license: { name: All rights reserved, identifier: LicenseRef-Proprietary }
+servers: [{ url: "https://{host}/_gateway/v1", variables: { host: { default: api.acme.example } } }]
+security: [{ apiKey: [] }]
+paths:
+  /events:
+    post:
+      operationId: publishEvent
+      summary: Publish an event to one client
+      description: |
+        Needs the scope `gateway:events`, meant for the company's own backend.
+        Repeating a request with the same `Idempotency-Key` returns the first event
+        and sends nothing again, so it is safe to retry. Keys are remembered for as
+        long as the event: 30 days. Using one again for a different request gives 409
+        `idempotency_key_reused`.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 255, pattern: "^[!-~]+$" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client_id, type, data]
+              properties:
+                client_id: { type: string, description: The client that receives the event. An unknown one gives 404 `not_found` }
+                type: { $ref: "#/components/schemas/EventType" }
+                data: { type: object, description: Any JSON object. The whole request may be up to 256 KiB }
+      responses:
+        "202":
+          description: Stored. Delivery happens in the background
+          content: { application/json: { schema: { $ref: "#/components/schemas/PublishedEvent" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /webhook-endpoints:
+    get:
+      operationId: listEndpoints
+      summary: List your endpoints, newest first
+      parameters: [{ $ref: "#/components/parameters/limit" }, { $ref: "#/components/parameters/cursor" }]
+      responses:
+        "200":
+          description: One page
+          content: { application/json: { schema: { $ref: "#/components/schemas/EndpointPage" } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createEndpoint
+      summary: Add an endpoint
+      description: |
+        The response holds the signing secret. It is shown only this once. A client can have 10 endpoints.
+        The address is checked when we connect, not here: an endpoint that leads to a
+        private address is created, but its deliveries fail: with `address_not_allowed`, or
+        with `connection_failed` if you gave a name.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: { type: string, format: uri, maxLength: 2048, description: "https, on port 443 or 8443, without a user name or fragment. Redirects are never followed" }
+                event_types: { type: array, maxItems: 50, uniqueItems: true, items: { $ref: "#/components/schemas/EventType" }, description: Empty or missing means every type }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/EndpointWithSecret" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /webhook-endpoints/{endpoint_id}:
+    parameters: [{ $ref: "#/components/parameters/endpoint_id" }]
+    get:
+      operationId: getEndpoint
+      summary: Get one endpoint
+      responses:
+        "200":
+          description: The endpoint
+          content: { application/json: { schema: { $ref: "#/components/schemas/Endpoint" } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteEndpoint
+      summary: Delete an endpoint and its deliveries
+      description: Deleting it again gives 404 `not_found`.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+  /webhook-endpoints/{endpoint_id}/enable:
+    parameters: [{ $ref: "#/components/parameters/endpoint_id" }]
+    post:
+      operationId: enableEndpoint
+      summary: Turn an endpoint on again
+      description: Events published while it was off are not sent. Replay failed deliveries if you need them. Safe to repeat.
+      responses:
+        "200":
+          description: The endpoint
+          content: { application/json: { schema: { $ref: "#/components/schemas/Endpoint" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /webhook-endpoints/{endpoint_id}/disable:
+    parameters: [{ $ref: "#/components/parameters/endpoint_id" }]
+    post:
+      operationId: disableEndpoint
+      summary: Stop sending to an endpoint
+      description: Deliveries that are still waiting become `failed`; with very many, this can take a few minutes. Safe to repeat.
+      responses:
+        "200":
+          description: The endpoint
+          content: { application/json: { schema: { $ref: "#/components/schemas/Endpoint" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /webhook-endpoints/{endpoint_id}/rotate-secret:
+    parameters: [{ $ref: "#/components/parameters/endpoint_id" }]
+    post:
+      operationId: rotateSecret
+      summary: Make a new signing secret
+      description: |
+        Until the old secret expires, every delivery is signed with both. Only two
+        secrets can be active, so rotating again before then gives 409
+        `too_many_secrets`. If a secret leaked, send `0`: that ends every older
+        secret at once and always works.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                old_secret_expires_in: { type: integer, minimum: 0, maximum: 604800, default: 86400, description: Seconds }
+      responses:
+        "200":
+          description: The endpoint with the new secret, shown only this once
+          content: { application/json: { schema: { $ref: "#/components/schemas/EndpointWithSecret" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /deliveries:
+    get:
+      operationId: listDeliveries
+      summary: List deliveries to your endpoints, newest first
+      parameters:
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/cursor" }
+        - { name: endpoint_id, in: query, schema: { type: string } }
+        - { name: event_id, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { $ref: "#/components/schemas/DeliveryState" } }
+      responses:
+        "200":
+          description: One page
+          content: { application/json: { schema: { $ref: "#/components/schemas/DeliveryPage" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /deliveries/{delivery_id}:
+    parameters: [{ $ref: "#/components/parameters/delivery_id" }]
+    get:
+      operationId: getDelivery
+      summary: Get one delivery with every attempt
+      responses:
+        "200":
+          description: The delivery
+          content: { application/json: { schema: { $ref: "#/components/schemas/DeliveryWithAttempts" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /deliveries/{delivery_id}/replay:
+    parameters: [{ $ref: "#/components/parameters/delivery_id" }]
+    post:
+      operationId: replayDelivery
+      summary: Send a finished delivery again
+      description: |
+        Sends the same event ID and body with a new timestamp and signature, and
+        starts a new series of 8 attempts. Attempt numbers and `attempt_count` continue.
+        Gives 409 `delivery_pending` while the
+        delivery is still being tried, and 409 `endpoint_disabled` if the endpoint is off.
+      responses:
+        "202":
+          description: Waiting to be sent
+          content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } }
+        default: { $ref: "#/components/responses/Error" }
+webhooks:
+  event:
+    post:
+      summary: What your endpoint receives
+      description: |
+        Verify the signature before you trust the body. The signature is
+        HMAC-SHA256 over `{webhook-id}.{webhook-timestamp}.{raw body}`. The key is
+        the secret after `whsec_`, decoded from base64. Refuse timestamps more than
+        five minutes from now.
+
+        Answer with any 2xx within 10 seconds. We make 8 attempts in all, with
+        waits of about 5 s, 30 s, 2 min, 10 min, 1 h, 4 h, and 10 h between them. `410`
+        turns the endpoint off. The same event can arrive more than once: save it with
+        its `webhook-id` before you answer, and skip an ID you have already saved.
+      parameters:
+        - { name: webhook-id, in: header, required: true, description: The event ID, schema: { type: string } }
+        - { name: webhook-timestamp, in: header, required: true, description: Unix time in seconds, schema: { type: string } }
+        - { name: webhook-signature, in: header, required: true, description: "One or more of `v1,{base64}`, separated by spaces. Accept the event if any one matches", schema: { type: string } }
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/Event" } } }
+      responses:
+        "2XX": { description: Received }
+components:
+  securitySchemes:
+    apiKey: { type: apiKey, in: header, name: X-API-Key, description: "Needs the scope `gateway:webhooks`, or `gateway:events` to publish" }
+  parameters:
+    endpoint_id: { name: endpoint_id, in: path, required: true, schema: { type: string } }
+    delivery_id: { name: delivery_id, in: path, required: true, schema: { type: string } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    cursor: { name: cursor, in: query, description: "`next_cursor` of the previous page", schema: { type: string } }
+  responses:
+    Error:
+      description: |
+        Something went wrong. `code` is stable, so your program can depend on it;
+        `message` is for people and may change. The company's own API, outside
+        `/_gateway/`, can answer with other codes and formats. Unknown fields and unknown query
+        parameters are refused with `invalid_request`, so that a misspelled filter is not
+        ignored.
+
+        | Status | Codes |
+        |---|---|
+        | 400 | `invalid_request`, `ambiguous_path`, `multiple_credentials` |
+        | 401 | `missing_credential`, `invalid_credential` |
+        | 403 | `insufficient_scope`, `api_key_required` |
+        | 404 | `not_found`, `no_route` |
+        | 405 | `method_not_allowed` |
+        | 408 | `body_timeout` |
+        | 409 | `endpoint_limit`, `too_many_secrets`, `delivery_pending`, `endpoint_disabled`, `idempotency_key_reused` |
+        | 413 | `body_too_large` |
+        | 429 | `rate_limited`; wait for `Retry-After` seconds |
+        | 500 | `internal_error` |
+        | 503 | `temporarily_unavailable`; wait for `Retry-After` seconds |
+      headers:
+        X-Request-Id: { schema: { type: string } }
+        Retry-After: { schema: { type: integer }, description: Seconds. With 429 and 503 }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, request_id]
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties: { code: { type: string }, message: { type: string } }
+              request_id: { type: string }
+  schemas:
+    EventType: { type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$", examples: [order.shipped] }
+    DeliveryState: { type: string, enum: [pending, succeeded, failed] }
+    Event:
+      type: object
+      required: [id, type, created_at, data]
+      properties:
+        id: { type: string, examples: [evt_abcdefghijklmnopqrstuvwxyz] }
+        type: { $ref: "#/components/schemas/EventType" }
+        created_at: { type: string, format: date-time }
+        data: { type: object }
+    PublishedEvent:
+      type: object
+      required: [id, type, client_id, created_at, deliveries]
+      properties:
+        id: { type: string }
+        type: { $ref: "#/components/schemas/EventType" }
+        client_id: { type: string }
+        created_at: { type: string, format: date-time }
+        deliveries: { type: integer, description: How many endpoints will receive it. Can be 0 }
+    Endpoint:
+      type: object
+      required: [id, url, event_types, enabled, disabled_reason, failing_since, created_at, secrets]
+      properties:
+        id: { type: string }
+        url: { type: string }
+        event_types: { type: array, items: { $ref: "#/components/schemas/EventType" } }
+        enabled: { type: boolean }
+        disabled_reason:
+          type: [string, "null"]
+          enum: [by_owner, by_operator, gone, failing, null]
+          description: "`gone`: it answered 410. `failing`: at least 20 attempts in a row failed over 24 hours"
+        failing_since: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        secrets:
+          type: array
+          description: Active secrets, newest first. The secret itself is not here
+          items:
+            type: object
+            required: [id, created_at, expires_at]
+            properties:
+              id: { type: string }
+              created_at: { type: string, format: date-time }
+              expires_at: { type: [string, "null"], format: date-time }
+    EndpointWithSecret:
+      allOf:
+        - { $ref: "#/components/schemas/Endpoint" }
+        - type: object
+          required: [secret]
+          properties: { secret: { type: string, description: The new signing secret, examples: ["whsec_(base64)"] } }
+    EndpointPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/Endpoint" } }
+        next_cursor: { type: [string, "null"] }
+    Delivery:
+      type: object
+      required: [id, event_id, event_type, endpoint_id, state, attempt_count, next_attempt_at, created_at]
+      properties:
+        id: { type: string }
+        event_id: { type: string }
+        event_type: { type: string }
+        endpoint_id: { type: string }
+        state: { $ref: "#/components/schemas/DeliveryState" }
+        attempt_count: { type: integer }
+        next_attempt_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    DeliveryWithAttempts:
+      allOf:
+        - { $ref: "#/components/schemas/Delivery" }
+        - type: object
+          required: [attempts]
+          properties:
+            attempts:
+              type: array
+              description: Oldest first
+              items:
+                type: object
+                required: [number, replay, started_at, duration_ms, status_code, result]
+                properties:
+                  number: { type: integer }
+                  replay: { type: boolean }
+                  started_at: { type: string, format: date-time }
+                  duration_ms: { type: [integer, "null"] }
+                  status_code: { type: [integer, "null"] }
+                  result:
+                    type: string
+                    enum: [unknown, success, bad_status, redirect_refused, timeout, connection_failed, address_not_allowed, internal]
+                    description: "`unknown`: still running, or our worker stopped during it"
+    DeliveryPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/Delivery" } }
+        next_cursor: { type: [string, "null"] }

@@ -17,9 +17,11 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/netguard"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/platform"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/token"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/webhook"
 )
 
 const (
@@ -80,6 +82,10 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 			return nil, errors.New("GATEWAY_MAX_CONNECTIONS must be a whole number greater than zero")
 		}
 	}
+	sealer, allowHTTP, err := webhookSettings(getenv, log)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		return nil, err
@@ -107,11 +113,33 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 	deps.Limiter = ratelimit.New(rdb, redisTimeout)
 	deps.Keys = apikey.NewVerifier(st.APIKey, keyCacheFor)
 	deps.Tokens = tokens
+	deps.Platform = platform.New(st.Webhooks(), sealer, allowHTTP, log)
 	return &source{snap: snap, deps: deps, load: load, close: func() {
 		tokens.Close()
 		_ = rdb.Close()
 		st.Close()
 	}}, nil
+}
+
+// webhookSettings reads what the webhook API needs. Its errors never quote the key.
+func webhookSettings(getenv func(string) string, log *slog.Logger) (*webhook.Sealer, bool, error) {
+	keys := getenv("WEBHOOK_SEALING_KEY")
+	if keys == "" {
+		return nil, false, errors.New("WEBHOOK_SEALING_KEY is required with DATABASE_URL: base64 of 32 random bytes (openssl rand -base64 32)")
+	}
+	sealer, err := webhook.ParseSealer(keys)
+	if err != nil {
+		return nil, false, fmt.Errorf("WEBHOOK_SEALING_KEY: %w", err)
+	}
+	switch v := getenv("WEBHOOK_ALLOW_HTTP"); v {
+	case "", "false":
+		return sealer, false, nil
+	case "true":
+		log.Warn("WEBHOOK_ALLOW_HTTP is on: partners may register plain http endpoints. For local use only")
+		return sealer, true, nil
+	default:
+		return nil, false, errors.New("WEBHOOK_ALLOW_HTTP must be true or false")
+	}
 }
 
 type quiet struct{}

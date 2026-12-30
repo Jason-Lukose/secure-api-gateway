@@ -21,7 +21,7 @@ const (
 	defaultRedis    = "127.0.0.1:56379"
 )
 
-// Postgres returns a connection URL for one role: "owner", "admin", or "app".
+// Postgres returns a connection URL for one role: "owner", "admin", "app", or "worker".
 func Postgres(t testing.TB, role string) string {
 	t.Helper()
 	addr := envOr("TEST_POSTGRES_ADDR", defaultPostgres)
@@ -51,6 +51,8 @@ func Tenant(t testing.TB) string {
 		ctx := context.Background() // the test's own context has ended
 		defer func() { _ = conn.Close(ctx) }()
 		for _, q := range []string{
+			"DELETE FROM webhook_endpoints WHERE tenant_id = $1", // and secrets, deliveries, attempts
+			"DELETE FROM webhook_events WHERE tenant_id = $1",
 			"DELETE FROM api_keys WHERE tenant_id = $1",
 			"DELETE FROM clients WHERE tenant_id = $1",
 			"DELETE FROM routes WHERE tenant_id = $1",

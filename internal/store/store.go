@@ -145,7 +145,10 @@ func (s *Store) APIKey(ctx context.Context, tenant, keyID string) (identity.KeyR
 		if err != nil {
 			return err
 		}
-		rec, err = toKeyRecord(row)
+		rec, err = toKeyRecord(row.ApiKey)
+		if rec.RevokedAt.IsZero() {
+			rec.RevokedAt = toTime(row.DisabledAt)
+		}
 		return err
 	})
 	switch {

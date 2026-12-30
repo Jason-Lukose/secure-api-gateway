@@ -14,6 +14,7 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/store/db"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/webhook"
 )
 
 // Postgres error codes.
@@ -137,6 +138,54 @@ func (a *Admin) CreateClient(ctx context.Context, tenant, clientID string) error
 		return fmt.Errorf("store: create client: %q already exists: %w", clientID, err)
 	case err != nil:
 		return fmt.Errorf("store: create client: %w", err)
+	}
+	return nil
+}
+
+// SetClientEnabled switches a client off or on for the operator. It returns
+// identity.ErrNotFound if the tenant has no such client.
+//
+// Off, its API keys are refused, it gets no new events, and its endpoints are
+// turned off, all at once. On again, the keys work, but the endpoints stay off
+// until the partner enables them.
+func (a *Admin) SetClientEnabled(ctx context.Context, tenant, clientID string, enabled bool) error {
+	err := inTenant(ctx, a.pool, tenant, func(q *db.Queries) error {
+		// Waits for publishes and endpoint changes under way, and holds off new ones.
+		if err := q.LockClient(ctx, db.LockClientParams{TenantID: tenant, ClientID: clientID}); err != nil {
+			return err
+		}
+		n, err := q.SetClientDisabled(ctx, db.SetClientDisabledParams{TenantID: tenant, ID: clientID, Disabled: !enabled})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return identity.ErrNotFound
+		}
+		if enabled {
+			return nil
+		}
+		endpoints, err := q.LockClientEndpointRows(ctx, db.LockClientEndpointRowsParams{TenantID: tenant, ClientID: clientID})
+		if err != nil {
+			return err
+		}
+		left := failBatch // across all endpoints; Claim fails the rest
+		for _, id := range endpoints {
+			err := q.DisableEndpoint(ctx, db.DisableEndpointParams{
+				TenantID: tenant, ClientID: clientID, ID: id, Reason: string(webhook.DisabledByOperator),
+			})
+			if err != nil {
+				return err
+			}
+			failed, err := failPending(ctx, q, tenant, id, left)
+			if err != nil {
+				return err
+			}
+			left -= int32(failed) //nolint:gosec // failed is at most left
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("store: set client enabled: %w", err)
 	}
 	return nil
 }

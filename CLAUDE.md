@@ -5,16 +5,16 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 2 (Access) - built and reviewed on branch `access`, pull request 4, not merged. Milestone 1 is merged.
-Done: routing, limits, streaming proxy, budgeted retries, request IDs, CI, baseline benchmark, adversarial review.
-Also done on `access`: sign-in, tenant isolation, shared rate limits, address guard, route reload, attack tests, benchmarks.
-Next: quiz Jason on Milestone 2, ask before merging pull request 4, then plan Milestone 3.
-Review findings and fixes: `docs/results/2026-12-30-access-review.md`.
+Milestone: 3 (Webhooks and SDKs) - built on branch `webhooks`, in review. Milestones 1 and 2 are merged.
+Done: proxy, limits, sign-in, tenant isolation, signed webhooks with retries and replay, webhook API, both SDKs, quick start.
+Next: fix review findings, ask before merging Milestone 3, then plan Milestone 4 (ask before touching cloud, billing, or accounts).
+Jason asked to keep moving and to hold every quiz until the end of the project.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
 - Limits by address are wrong behind a load balancer (T-49). No connection cap per address (T-19).
 - API keys stop working about 10 seconds into a Postgres outage (ADR 10).
+- Many slow (not failing) endpoints of one tenant slow down its other partners' events (ADR 18).
 - G-16 demo GIF and G-17 video are not made.
 
 ## Commands
@@ -24,12 +24,14 @@ Known issues:
 - Run with sign-in: `make access`
 - Test: `make test` (`make smoke` for the running programs, `make attack` to attack them, `make fuzz` for the router)
 - Lint: `make lint`
+- Webhooks and SDKs: `make quickstart`, `make partner-demo`, `make sdk-typescript`, `make sdk-python`
 - Benchmark: `make bench`, `make bench-limits` (run nothing else at the same time)
 - All checks: `make acceptance`
 - Tear down: `make down` stops leftover local processes. Cloud teardown arrives in Milestone 4.
 
 ## Architecture
 Request flow: listener limits -> request ID, log, trace -> route match (host chooses tenant) -> sign-in -> rate limit -> scopes -> body limit -> proxy with retry -> backend.
+Webhooks: publish at `/_gateway/v1` (same steps, then `internal/platform`) -> Postgres -> `cmd/webhookworker` -> partner.
 
 - `cmd/gateway`: starts the server, handles shutdown
 - `cmd/samplebackend`: test backend that can be slow, fail, or stream
@@ -41,6 +43,9 @@ Request flow: listener limits -> request ID, log, trace -> route match (host cho
 - `internal/token`, `internal/apikey`: check tokens and keys; both give an `internal/identity` client
 - `internal/ratelimit`: token bucket in Redis, with a local fallback
 - `internal/store`: Postgres, migrations, row-level security
+- `internal/platform`: the webhook API under `/_gateway/v1`
+- `internal/webhook`: signing, sealed secrets, delivery worker. `cmd/webhookworker` runs it with its own database role
+- `sdk/`: TypeScript and Python SDKs. `examples/partner-orders`: sample app built from public docs only
 - `internal/netguard`: blocks private addresses when connecting
 - `internal/gateway`: joins the steps above
 - `internal/attack`: attack tests (build tag `attack`)
@@ -98,6 +103,11 @@ A **client** is a partner application that calls a tenant's API.
 - [11. Row-level security](docs/adr/0011-row-level-security.md)
 - [12. Rate limits in Redis](docs/adr/0012-rate-limits-in-redis.md)
 - [13. Check addresses when connecting](docs/adr/0013-check-addresses-when-connecting.md)
+- [14. Standard Webhooks](docs/adr/0014-standard-webhooks.md)
+- [15. Postgres as the webhook queue](docs/adr/0015-postgres-as-the-webhook-queue.md)
+- [16. Seal signing secrets](docs/adr/0016-seal-signing-secrets.md)
+- [17. Webhook API on the tenant's host](docs/adr/0017-webhook-api-on-the-tenant-host.md)
+- [18. Webhook retries and limits](docs/adr/0018-webhook-retries-and-limits.md)
 
 Also decided: public GitHub repository, $0 cloud budget.
 

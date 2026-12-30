@@ -312,6 +312,38 @@ func TestS02_SteadySlowBodySucceeds(t *testing.T) {
 	}
 }
 
+// One byte now and then beats the idle limit, but not the limit on the whole upload.
+func TestS02_TrickledUploadIsCutOff(t *testing.T) {
+	t.Parallel()
+	const idle, total = 2 * time.Second, 500 * time.Millisecond
+	l := limits()
+	l.BodyIdleTimeout = idle
+	errs := make(chan error, 1)
+	c := dial(t, start(t, l, LimitUpload(1000, idle, total, echo(errs))))
+	begin := time.Now()
+	c.send("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n")
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				_, _ = c.Write([]byte("a"))
+			}
+		}
+	}()
+	select {
+	case err := <-errs:
+		if took := time.Since(begin); !errors.Is(err, os.ErrDeadlineExceeded) || took < total || took > idle {
+			t.Errorf("after %v: %v", took, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upload is still open")
+	}
+}
+
 // A backend that is slower than the idle timeout must not lose the request
 // context once the body has been read, or when there is no body.
 func TestS02_SlowHandlerKeepsContext(t *testing.T) {

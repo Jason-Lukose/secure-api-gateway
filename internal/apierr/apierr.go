@@ -30,6 +30,16 @@ const (
 	CodeScope          = "insufficient_scope"
 	CodeRateLimited    = "rate_limited"
 	CodeUnavailable    = "temporarily_unavailable"
+
+	// The webhook API under /_gateway/v1.
+	CodeInvalidRequest    = "invalid_request"
+	CodeNotFound          = "not_found"
+	CodeKeyRequired       = "api_key_required" //nolint:gosec // an error code, not a secret
+	CodeEndpointLimit     = "endpoint_limit"
+	CodeTooManySecrets    = "too_many_secrets" //nolint:gosec // an error code, not a secret
+	CodeDeliveryPending   = "delivery_pending"
+	CodeEndpointDisabled  = "endpoint_disabled"
+	CodeIdempotencyReused = "idempotency_key_reused"
 )
 
 type body struct {

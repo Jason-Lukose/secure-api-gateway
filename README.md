@@ -1,8 +1,8 @@
 # Secure API Gateway
 
-Companies that open their APIs to partners need the same things in front of every service: sign-in, limits, logs, and safe forwarding. This gateway does that work in one place, so each backend does not have to.
+Companies that open their APIs to partners need the same things in front of every service: sign-in, limits, logs, safe forwarding, and events that arrive. This gateway does that work in one place, so each backend does not have to.
 
-**Status:** Milestones 1 (proxy) and 2 (access) of 5 are built. There is no TLS yet, so the gateway only listens on `127.0.0.1`.
+**Status:** Milestones 1 (proxy), 2 (access), and 3 (webhooks and SDKs) of 5 are built. There is no TLS yet, so the gateway only listens on `127.0.0.1`.
 
 ## Quick start
 
@@ -27,7 +27,7 @@ make up
 make access
 ```
 
-It prints a `curl` command with a new API key. Without the key you get 401; with too many calls, 429.
+Then follow the [ten-minute quick start](docs/QUICKSTART.md): one API call and one verified webhook.
 
 ## How a request flows
 
@@ -46,6 +46,17 @@ flowchart LR
   T -.-> RD[(Redis<br/>counters)]
 ```
 
+Webhooks take a separate path, so a slow partner server never holds up API calls:
+
+```mermaid
+flowchart LR
+  B[Company backend] -->|publish event| G[Gateway<br/>same sign-in and limits]
+  G --> P[(Postgres<br/>event and deliveries,<br/>saved together)]
+  P --> W[Webhook worker<br/>signs, sends, retries]
+  W -->|signed request,<br/>address checked| E[Partner's server]
+  E -.->|verify with the SDK| E
+```
+
 ## What works today
 
 - **Sign-in:** API keys, or access tokens from the tenant's own issuer. Tokens must pass every check: signature, algorithm, issuer, audience, expiry, type, and scope.
@@ -54,6 +65,8 @@ flowchart LR
 - **Deny by default:** a route with no policy is refused. So is a path that a backend might read differently.
 - **Safe forwarding:** callers cannot fake identity headers, and backends never see the caller's credential. They get `X-Gateway-Tenant`, `X-Gateway-Client`, `X-Gateway-Scopes`, and `X-Gateway-Auth-Method`. On public routes, `Authorization` passes through to the backend.
 - **No way inside:** backend and key-server addresses that lead to a private network are blocked when connecting.
+- **Webhooks:** signed in the open [Standard Webhooks](https://www.standardwebhooks.com) format, tried 8 times over about 15 hours, with a log of every attempt, manual replay, and secret rotation without downtime. Delivery is at least once, so partners skip repeats by event ID.
+- **SDKs:** [TypeScript](sdk/typescript/README.md) and [Python](sdk/python/README.md), with no dependencies. They are not on npm or PyPI.
 - **Reliability:** streaming, connection reuse, budgeted retries, and route changes without a restart.
 
 Routes live in [config/routes.yaml](config/routes.yaml) (public only) and [config/access.yaml](config/access.yaml) (loaded into Postgres by `gatewayctl`).
@@ -85,6 +98,9 @@ One client spread its calls over three gateways for 30 seconds. At limits of 1,5
 - Limits by address count everyone behind one shared address as one caller. This must be solved before the gateway runs behind a load balancer (Milestone 4).
 - There is no cap on connections per address, so one determined source can use up the total.
 - Tokens were tested with a small local issuer, not yet with a real identity provider.
+- An endpoint that is down for more than about 15 hours needs a manual replay. The gateway does not check that a partner owns the address they register.
+- If more than 16 partner endpoints of one company are slow at the same time, its other partners get events more slowly.
+- When an endpoint is turned off, the API shows it, but nobody is told. Notices arrive with the console (Milestone 4).
 - WebSockets and other protocol upgrades are rejected.
 - Malformed requests and oversized headers are refused before a request ID exists.
 - Header protection is a list of known identity headers. A backend that trusts another header needs it added.
@@ -96,6 +112,7 @@ Run `make help` for all commands. `make lint` needs only Go. `make test`, `make 
 
 - Design decisions: [docs/adr](docs/adr)
 - What could go wrong and what stops it: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
+- The webhook API: [openapi.yaml](docs/api/openapi.yaml), [changelog and versioning](docs/api/CHANGELOG.md)
 - How each requirement is checked: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)
 
 **Cost:** nothing here costs money. The project targets $0 in the cloud too.

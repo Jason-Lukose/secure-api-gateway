@@ -102,7 +102,7 @@ func TestOpenSource_RefusesUnsafeSettings(t *testing.T) {
 		"database without Redis": {"DATABASE_URL": "postgres://x", "GATEWAY_LISTEN": "127.0.0.1:0"},
 		"listen everywhere":      {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "0.0.0.0:8080"},
 		"allow every address":    {"GATEWAY_ALLOW_PRIVATE": "0.0.0.0/0"},
-		"missing CA file":        {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "127.0.0.1:0", "GATEWAY_EXTRA_CA_FILE": "/does/not/exist"},
+		"missing CA file":        {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "127.0.0.1:0", "GATEWAY_EXTRA_CA_FILE": "/does/not/exist", "WEBHOOK_SEALING_KEY": testSealingKey},
 	} {
 		if _, err := openSource(t.Context(), "../../config/routes.yaml", func(k string) string { return env[k] }, log); err == nil {
 			t.Errorf("%s: started", name)
@@ -132,7 +132,7 @@ func TestS20_GatewayUsesTheAddressGuard(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	env := map[string]string{"DATABASE_URL": testenv.Postgres(t, "app"), "REDIS_ADDR": testenv.Redis(t), "GATEWAY_LISTEN": "127.0.0.1:0"}
+	env := map[string]string{"DATABASE_URL": testenv.Postgres(t, "app"), "REDIS_ADDR": testenv.Redis(t), "GATEWAY_LISTEN": "127.0.0.1:0", "WEBHOOK_SEALING_KEY": testSealingKey}
 	src, err := openSource(t.Context(), "", func(k string) string { return env[k] }, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)

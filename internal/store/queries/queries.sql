@@ -49,7 +49,11 @@ VALUES (
 );
 
 -- name: GetKey :one
-SELECT * FROM api_keys WHERE tenant_id = $1 AND id = $2;
+-- A key of a switched-off client is reported as revoked.
+SELECT sqlc.embed(k), c.disabled_at
+FROM api_keys k
+JOIN clients c ON c.tenant_id = k.tenant_id AND c.id = k.client_id
+WHERE k.tenant_id = $1 AND k.id = $2;
 
 -- name: ListKeys :many
 SELECT * FROM api_keys WHERE tenant_id = $1 ORDER BY created_at, id;

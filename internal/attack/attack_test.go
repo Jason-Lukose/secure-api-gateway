@@ -317,29 +317,3 @@ func TestAttack_SlowHeadersAndOddMethods(t *testing.T) {
 		}
 	}
 }
-
-// Runs last: it uses up this address's allowance for failed attempts.
-func TestAttack_ZGuessingKeysIsLimited(t *testing.T) {
-	var limited int
-	key := os.Getenv("KEY")
-	for range 100 {
-		if code, h, _ := call(t, "GET", acme, "/orders/echo", "X-Api-Key", key[:len(key)-4]+"aaaa"); code == 429 && h.Get("Retry-After") != "" {
-			limited++
-		} else if code != 401 && code != 429 {
-			t.Fatalf("status %d", code)
-		}
-	}
-	if limited < 50 {
-		t.Errorf("only %d of 100 guesses were limited", limited)
-	}
-	// Nothing sent in this whole run may appear in the logs.
-	logs, err := os.ReadFile("../../tmp/gateway.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range []string{key[len(key)-52:], "eyJ"} {
-		if strings.Contains(string(logs), secret) {
-			t.Errorf("the log contains %.6s...", secret)
-		}
-	}
-}

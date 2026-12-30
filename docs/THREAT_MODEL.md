@@ -143,7 +143,29 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 
 ### Webhooks
 
-Milestone 3 adds signed deliveries. Forged events, replays, and redirects to private addresses will be added here before that code is written.
+Two new boundaries. **B6:** a partner chooses a URL that we call from inside our network. **B7:** the partner's server must be sure that a delivery came from us.
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-50 | S | Someone sends a partner a forged event | HMAC-SHA256 over event ID, timestamp, and exact body, with a random 256-bit secret for each endpoint | `TestS17_AnyChangeBreaksTheSignature` | built |
+| T-51 | T | A captured delivery is sent to the partner again later | The timestamp is signed; SDKs refuse anything over five minutes old; the event ID lets the partner drop repeats | `TestS17_TimestampAndEventIDAreSigned` and both SDKs' tests | built |
+| T-52 | I | Endpoint URL, a DNS change, or a redirect leads into our network or to cloud metadata | The same check of the connected address as backends; redirects are refused | `TestS20_WebhookCannotReachPrivateAddresses`, `TestS20_WebhookRedirectIsNotFollowed` | built |
+| T-53 | I | Results of attempts are used to look around a network | Fixed result codes; no address and no text from the receiver. A name that leads to a blocked address looks like one that does not exist | `TestS18_AttemptLogHoldsNoReceiverText`, `TestS20_WebhookCannotReachPrivateAddresses` | built |
+| T-54 | I | Stolen database reveals signing secrets | AES-256-GCM with a key that never enters the database, bound to tenant, endpoint, and secret ID. The gateway's own role cannot read them back | `TestS17_SealedSecretIsBoundToItsRow`, `TestS13_GatewayCannotReadSealedSecrets` | built |
+| T-55 | E | One partner reads or changes another partner's endpoints or deliveries | Queries filter by tenant and client; row security as a second layer; an event can never reference another client's endpoint | `TestS13_WebhooksAreScopedToTheClient` | built |
+| T-56 | E | A partner publishes events that look like the company's | Publishing needs the scope `gateway:events` | `TestS11_PlatformAPINeedsItsScope` | built |
+| T-57 | E | A route such as `/` sends `/_gateway/` requests to a backend, or a tenant claims the prefix | The prefix is reserved on every host | `TestS11_ReservedPrefixNeverReachesABackend` | built |
+| T-58 | D | A slow or failing endpoint holds up other partners' events | Ten-second limit; caps on running attempts for each endpoint and tenant; the endpoint served longest ago goes first; failing endpoints share at most half of a tenant's slots, and are turned off after a day | `TestS18_ManySlowEndpointsDoNotDelayAHealthyOne`, `TestS18_SlowEndpointDoesNotDelayOthers`, `TestS21_FailingEndpointIsDisabled` | built |
+| T-59 | D | We are used to flood someone's server | At most four running attempts for each endpoint and eight tries for each event, also after crashes; ten endpoints for each client; publishing is rate limited. We do not check that a partner owns the URL | `TestS18_ConcurrencyIsCapped`, `TestS18_CrashesCountAsTries` | built |
+| T-60 | D | Huge or endless reply from an endpoint | The body is never read | `TestS18_ResponseBodyIsNotRead` | built |
+| T-61 | T | A worker crash or a race loses an event, or two workers fight over one | Claims are leases; an expired one becomes due again; a late result changes nothing. Partners can get an event twice, never silently zero times | `TestS18_CrashedAttemptIsRetried`, `TestS18_LateResultIsIgnored` | built |
+| T-62 | T | A retried publish sends an event twice | Idempotency key for each publisher | `TestS18_PublishIsIdempotent` | built |
+| T-63 | R | "You never sent it" | Every attempt is written down before it is made | `TestS18_EveryAttemptIsRecorded` | built |
+| T-64 | I | Event data stays in our database for ever | Deleted after 30 days | `TestS18_OldEventsArePurged` | built |
+| T-66 | E | A partner that was let go still receives events, because only its keys were revoked | `gatewayctl client-disable` refuses its keys, stops its deliveries, and refuses new events for it | `TestS13_DisabledClientGetsNothing` | built |
+| T-67 | D | A signed-in client holds connections open by sending a body one byte at a time | A whole upload to the webhook API may take 30 seconds | `TestS02_PlatformAPIUploadHasATotalLimit` | built |
+| T-65 | I | An SDK leaks the API key by following a redirect to another host, or prints it in an error | SDKs never follow redirects and never put the key in messages | SDK tests | later: tested in the SDK suites, which this check does not read; see S-22 in ACCEPTANCE |
+
 
 ## Out of scope
 

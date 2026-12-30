@@ -1,0 +1,14 @@
+{
+  "name": "partner-orders",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "server": "node server.js",
+    "demo": "node demo.js"
+  },
+  "dependencies": {
+    "@secure-api-gateway/sdk": "file:../../sdk/typescript"
+  }
+}
