@@ -10,4 +10,4 @@ Date: 2026-12-29. Status: accepted.
 
 A key is `gwk_<id>_<secret>`. The ID is public, so logs can name a key without revealing it. Records are cached for 10 seconds.
 
-**Downside accepted.** A revoked key can work for up to 10 more seconds.
+**Downside accepted.** A revoked key can work for up to 10 more seconds. If Postgres is down, API keys stop working once their cached record is 10 seconds old. Tokens keep working.

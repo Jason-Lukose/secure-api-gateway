@@ -115,4 +115,6 @@ func (*Verifier) Close()
 func LimitListener(ln net.Listener, max int) net.Listener
 ```
 
-Order for one request: route match (chooses the tenant) -> refuse an address with too many failed attempts -> authenticate -> scopes -> rate limit -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.
+Order for one request: route match (chooses the tenant) -> refuse an address with too many failed attempts -> authenticate -> rate limit -> scopes -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.
+
+A blocked address may still use credentials that are already cached. Public routes also drop API keys, but pass `Authorization` through: it belongs to the backend there. `Snapshot` returns stored rows as they are; `config.CheckTenant` applies the route file's rules to each tenant.

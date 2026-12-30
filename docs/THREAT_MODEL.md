@@ -78,7 +78,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-05 | E | Token issued for another service, or an ID token used as an access token | Exact `iss`, required `aud`, and `typ` of `at+jwt` unless the tenant opts out | `TestS08_WrongIssuerAudienceOrType` | built |
 | T-06 | E | Token points to the attacker's own key through `jku`, `x5u`, or `jwk` | Ignore those fields; use only the configured key server | `TestS08_TokenCannotChooseItsKey` | built |
 | T-07 | D | Random key IDs force endless key fetches | One shared fetch at a time and a minimum wait between refreshes per tenant | `TestS09_UnknownKeyIDsDoNotFloodIssuer` | built |
-| T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address | `TestS10_FailedAttemptsAreLimited` | built |
+| T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address, while cached credentials from that address still work | `TestS10_FailedAttemptsAreLimited` | built |
 | T-09 | I | Timing or error text reveals whether a key exists | Same 401 for every failure; compare hashes in constant time | `TestS10_FailuresLookTheSame` | built |
 | T-10 | S | Revoked or expired key still works | Expiry checked on every request; cached keys live at most 10s | `TestS10_RevokedKeyStopsWithinCacheLifetime` | built |
 | T-11 | E | Valid client without the needed scope | Every protected route lists its scopes; missing scope gives 403 | `TestS08_MissingScopeIsForbidden` | built |
@@ -90,7 +90,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
 | T-19 | D | Too many open connections | Cap on total connections. One source can still use up the cap; a cap per address is not built | `TestS02_ConnectionCap` | built |
-| T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis | `TestS14_LimitHoldsAcrossInstances` | built |
+| T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis; refused callers are remembered locally, so their flood does not slow Redis for others | `TestS14_LimitHoldsAcrossInstances`, `TestS14_RefusedFloodDoesNotReachRedis` | built |
 | T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | built |
 | T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
 | T-23 | I | Keys or tokens in logs or traces | Log a fixed list of fields; record only the client ID and key prefix | `TestS29_SecretsNeverLoggedOrTraced` | built |
@@ -104,7 +104,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 |---|---|---|---|---|---|
 | T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | built |
 | T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | built |
-| T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead | `TestS04_CredentialsAreNotForwarded` | built |
+| T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead. Public routes drop API keys but pass `Authorization` | `TestS04_CredentialsAreNotForwarded` | built |
 | T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | Mutual TLS test in M4 | later: M4. The README must warn tenants until then |
 | T-30 | D | Failing backend receives a flood of retries | One retry, within a budget | `TestS05_BudgetLimitsExtraLoadOnFailingBackend`, `TestS05_TransportNeverReplays` | built |
 | T-31 | T | Backend overwrites the request ID or asks for a protocol switch | Remove it; refuse | `TestS04_BackendCannotReplaceRequestID`, `TestProxy_UnrequestedUpgradeClosesConnection` | built |

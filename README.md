@@ -37,9 +37,9 @@ flowchart LR
   L --> O[Request ID<br/>log and trace]
   O --> R[Route match<br/>host chooses tenant]
   R --> A[Sign-in<br/>API key or token]
-  A --> Q[Scopes]
-  Q --> T[Rate limit]
-  T --> X[Proxy<br/>removes the credential,<br/>adds identity headers]
+  A --> T[Rate limit]
+  T --> Q[Scopes]
+  Q --> X[Proxy<br/>removes the credential,<br/>adds identity headers]
   X --> S[Backend]
   A -.-> PG[(Postgres<br/>key hashes)]
   A -.-> J[Tenant's<br/>key server]
@@ -52,7 +52,7 @@ flowchart LR
 - **Tenant isolation:** a key or token works only on its own tenant's host. Postgres enforces the separation as a second layer.
 - **Limits:** a rate limit per client and route that holds across instances, with `Retry-After`. Each route decides what happens when Redis is down.
 - **Deny by default:** a route with no policy is refused. So is a path that a backend might read differently.
-- **Safe forwarding:** callers cannot fake identity headers, and backends never see the caller's credential. They get `X-Gateway-Tenant`, `X-Gateway-Client`, and `X-Gateway-Scopes`.
+- **Safe forwarding:** callers cannot fake identity headers, and backends never see the caller's credential. They get `X-Gateway-Tenant`, `X-Gateway-Client`, `X-Gateway-Scopes`, and `X-Gateway-Auth-Method`. On public routes, `Authorization` passes through to the backend.
 - **No way inside:** backend and key-server addresses that lead to a private network are blocked when connecting.
 - **Reliability:** streaming, connection reuse, budgeted retries, and route changes without a restart.
 
@@ -77,7 +77,9 @@ One client spread its calls over three gateways for 30 seconds. At limits of 1,5
 
 ## Known limitations
 
-- A stolen key or token works until it expires or is revoked. A revoked key can work for 10 more seconds.
+- A stolen key or token works until it expires or is revoked. A revoked key can work for 10 more seconds, and a withdrawn signing key for 6 more minutes.
+- API keys stop working about 10 seconds into a Postgres outage. Tokens keep working.
+- A tenant with invalid stored settings is taken offline (404) until they are corrected.
 - Limits by address count everyone behind one shared address as one caller. This must be solved before the gateway runs behind a load balancer (Milestone 4).
 - There is no cap on connections per address, so one determined source can use up the total.
 - Tokens were tested with a small local issuer, not yet with a real identity provider.

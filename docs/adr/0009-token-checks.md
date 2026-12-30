@@ -6,6 +6,6 @@ Date: 2026-12-29. Status: accepted.
 
 **Decision.** `golang-jwt` parses and verifies tokens, and `jwkset` turns the issuer's key list into public keys. We do no cryptography ourselves. We wrote the small cache around them, instead of using the plan's `keyfunc`, to control exactly when keys are fetched, how old they may get, and which fields of a key list are read.
 
-Cache rules: one fetch at a time per tenant, at least 10 seconds apart; refresh after 5 minutes; if the key server is down, old keys last at most one hour.
+Cache rules: one fetch at a time per tenant, at least 10 seconds apart; refresh in the background after 5 minutes, and before use after 6; while a fetch must wait, an unknown key ID gets 503, not 401; if the key server is down, old keys last at most one hour.
 
-**Downside accepted.** About 200 lines of cache code to maintain. A new signing key can take up to 10 seconds to be accepted, and a withdrawn key about 5 minutes to stop working, or an hour if the key server is unreachable. Tokens must have `typ: at+jwt` (RFC 9068) unless the tenant opts out.
+**Downside accepted.** About 200 lines of cache code to maintain. A new signing key can take up to 10 seconds to be accepted, and a withdrawn key up to 6 minutes to stop working, or an hour if the key server is unreachable. Tokens must have `typ: at+jwt` (RFC 9068) unless the tenant opts out.
