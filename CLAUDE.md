@@ -5,9 +5,9 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 1 (Proxy) - built, waiting for Jason's review and quiz. Milestone 2 (Access) has not started.
+Milestone: 2 (Access) - threat model and plan written, waiting for approval. No Milestone 2 code yet. Milestone 1 is merged.
 Done: routing, limits, streaming proxy, budgeted retries, request IDs, CI, baseline benchmark, adversarial review.
-Next: Milestone 2. The threat model comes first (S-31).
+Next: approval of the Milestone 2 plan, then task 2.1.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
@@ -66,6 +66,8 @@ A **client** is a partner application that calls a tenant's API.
 - Tests must be able to fail: undo the fix in a scratch copy and check that the test notices.
 - Proxy hook: use `ReverseProxy.Rewrite`. `Director` is deprecated and lets a caller strip headers it added.
 - Tests: table tests next to the code, run with `-race`. Name the requirement in the test, for example `TestS04_...`. Attack tests are written with the feature, not saved for Milestone 5.
+- When a planned test in `docs/THREAT_MODEL.md` is written, change its status in the same commit. `make lint` checks this.
+- `main` is protected: work on a branch and open a pull request.
 - Every MUST maps to a test or manual check in `docs/ACCEPTANCE.md` (G-04).
 - Commits: small, imperative, one idea each. Do not commit code Jason cannot explain (G-08).
 - Results: never write an estimate. Record date, commit, hardware, command, and raw output (G-09).

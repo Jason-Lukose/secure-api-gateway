@@ -12,6 +12,7 @@
 | S-11 deny by default (route level) | `TestS11_*` in `internal/config` and `internal/gateway` |
 | S-29 request ID everywhere | `TestS29_*` in `internal/observe` and `internal/apierr`; `make smoke` matches each response ID to a log line |
 | Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix |
+| S-31 threat model | [THREAT_MODEL.md](THREAT_MODEL.md); `make check-threats`, also part of `make lint` |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |
 | G-05 no secrets | `make secrets`, also in CI |

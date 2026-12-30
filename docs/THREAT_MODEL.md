@@ -1,0 +1,155 @@
+# Threat model
+
+Date: 2026-12-29. Scope: the gateway through Milestone 2, with notes for later milestones.
+Status: written before any Milestone 2 code (S-31). **No person has reviewed it yet** (S-35).
+
+This model covers the design and names a test for each defence. `make check-threats` fails if a test marked built does not exist.
+
+## What we protect
+
+| Asset | Harm if it is lost |
+|---|---|
+| Tenant backends and their data | A partner, or another tenant, reads or changes data it should not |
+| API keys and access tokens | An attacker acts as a partner |
+| Tenant separation | One customer sees or affects another |
+| Gateway configuration | An attacker opens a route or redirects traffic |
+| Availability | One caller stops service for everyone |
+| Logs and audit trail | We cannot tell what happened |
+
+## Who might attack
+
+- **Anonymous caller:** can reach the listener and send any bytes.
+- **Partner client:** has a valid key or token, and wants more access or more traffic than allowed.
+- **Malicious tenant:** controls its own routes, backend URLs, and key-server URL. This is the most powerful outsider.
+- **Compromised backend:** returns hostile responses.
+- **Someone with a stolen database copy.**
+
+Trusted: the operator who runs the gateway, and the host it runs on.
+
+## Data flow and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph internet["Untrusted: internet"]
+    client[Partner client]
+  end
+  subgraph gwzone["Trusted: gateway"]
+    gw[Gateway instances]
+    cli[gatewayctl<br/>operator tool]
+  end
+  subgraph data["Trusted: private data"]
+    pg[(Postgres<br/>tenants, routes, key hashes)]
+    rd[(Redis<br/>rate counters)]
+  end
+  subgraph tenant["Partly trusted: chosen by a tenant"]
+    be[Backend]
+    ks[Token issuer key server]
+  end
+  logs[Logs and traces]
+
+  client -- "B1: request, key or token" --> gw
+  gw -- "B2: request, X-Gateway identity" --> be
+  gw -- "B3: fetch signing keys" --> ks
+  gw -- "B4: read as limited role" --> pg
+  gw -- "B4: atomic counters" --> rd
+  cli -- "B5: admin changes" --> pg
+  gw --> logs
+```
+
+- **B1** Everything a client sends is hostile until checked.
+- **B2** The backend must be able to trust identity headers. The gateway must not trust the backend's replies or its address.
+- **B3** The tenant chooses this URL, so the fetch itself can be an attack on our network.
+- **B4** A bug in one query must not cross tenants.
+- **B5** Admin power. In Milestone 2 only an operator with database access has it. The console arrives in Milestone 4.
+
+## Threats
+
+STRIDE: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure, **D**enial of service, **E**levation of privilege.
+Status: **built** (test exists), **planned** (Milestone 2 task), **later** (named milestone), **accepted** (reason given).
+
+### B1: client to gateway
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-01 | S | Faked `X-Forwarded-*` or `X-Gateway-*` headers | Drop callers' copies, set our own | `TestS04_CallerCannotFakeIdentityHeaders` | built |
+| T-02 | S | Token with a changed payload or signature | Verify the signature with the tenant's keys | `TestS08_AlteredTokenRejected` | planned |
+| T-03 | S | Algorithm confusion: `none`, or HS256 signed with the public key | Fixed list of asymmetric algorithms per issuer; the key type must match | `TestS08_AlgorithmConfusionRejected` | planned |
+| T-04 | S | Expired, not-yet-valid, or never-expiring token | Require `exp`; check `nbf`; allow at most 30s of clock difference | `TestS08_TimeClaims` | planned |
+| T-05 | E | Token issued for another service, or an ID token used as an access token | Exact `iss`, required `aud`, and `typ` of `at+jwt` unless the tenant opts out | `TestS08_WrongIssuerAudienceOrType` | planned |
+| T-06 | E | Token points to the attacker's own key through `jku`, `x5u`, or `jwk` | Ignore those fields; use only the configured key server | `TestS08_TokenCannotChooseItsKey` | planned |
+| T-07 | D | Random key IDs force endless key fetches | One shared fetch at a time and a minimum wait between refreshes per tenant | `TestS09_UnknownKeyIDsDoNotFloodIssuer` | planned |
+| T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address | `TestS10_FailedAttemptsAreLimited` | planned |
+| T-09 | I | Timing or error text reveals whether a key exists | Same 401 for every failure; compare hashes in constant time | `TestS10_FailuresLookTheSame` | planned |
+| T-10 | S | Revoked or expired key still works | Expiry checked on every request; cached keys live at most 10s | `TestS10_RevokedKeyStopsWithinCacheLifetime` | planned |
+| T-11 | E | Valid client without the needed scope | Every protected route lists its scopes; missing scope gives 403 | `TestS08_MissingScopeIsForbidden` | planned |
+| T-12 | E | Route created without a policy | Startup refuses it, and the request path checks again | `TestS11_PolicyIsRequiredAndKnown`, `TestS11_RouteWithoutPolicyIsDeniedAtRuntime` | built |
+| T-13 | E | Path the backend reads differently (`..`, `%2f`, double encoding) | Reject ambiguous paths | `TestS01_AmbiguousPath`, `FuzzMatch` | built |
+| T-14 | E | `/Admin` matches a looser route while the backend ignores letter case | Reject a path if ignoring case would select a different route | `TestS01_CaseCannotSelectAnotherRoute` | planned |
+| T-15 | T | Malformed query is changed on its way to the backend | Refuse it | `TestProxy_QueryIsForwardedExactlyOrRefused` | built |
+| T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | planned |
+| T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
+| T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
+| T-19 | D | Too many open connections | Cap on total connections | `TestS02_ConnectionCap` | planned |
+| T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis | `TestS14_LimitHoldsAcrossInstances` | planned |
+| T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | planned |
+| T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
+| T-23 | I | Keys or tokens in logs or traces | Log a fixed list of fields; record only the client ID and key prefix | `TestS29_SecretsNeverLoggedOrTraced` | built |
+| T-24 | I | Credentials read in transit | TLS in front of the gateway (Cloud Run). Until then, loopback or a private container network only | Manual check in M4 | later: M4 |
+| T-25 | S | A stolen, still-valid token is used by someone else | Short lifetimes are the issuer's job. Binding tokens to a client (DPoP, mTLS) is not planned | none | accepted: bearer tokens work this way; limits and logs reduce the harm |
+
+### B2: gateway to backend
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | planned |
+| T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | planned |
+| T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead | `TestS04_CredentialsAreNotForwarded` | planned |
+| T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | Mutual TLS test in M4 | later: M4. The README must warn tenants until then |
+| T-30 | D | Failing backend receives a flood of retries | One retry, within a budget | `TestS05_BudgetLimitsExtraLoadOnFailingBackend`, `TestS05_TransportNeverReplays` | built |
+| T-31 | T | Backend overwrites the request ID or asks for a protocol switch | Remove it; refuse | `TestS04_BackendCannotReplaceRequestID`, `TestProxy_UnrequestedUpgradeClosesConnection` | built |
+| T-32 | I | Broken backend sends extra bytes that reach another caller | One connection pool per route, so it cannot cross tenants | none | accepted: ADR 7 |
+| T-33 | I | Error text reveals backend addresses | Generic messages; details only in the log | `TestConfig_ErrorsDoNotLeakBackendPassword`, `TestProxy_ErrorsDoNotRevealBackendAddress` | built |
+
+### B3: gateway to key server
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-34 | I | Key-server URL, or its redirect, points inside our network | HTTPS only, same address check as backends, no redirects | `TestS20_KeyServerCannotReachPrivateAddresses` | planned |
+| T-35 | D | Huge, slow, or invalid key list | Size limit, timeout, and keep the last good keys for a limited time | `TestS09_BadKeyServerKeepsLastGoodKeys` | planned |
+| T-36 | S | A key the issuer withdrew is trusted forever | Refresh on a schedule; drop keys that disappear; hard maximum age | `TestS09_RemovedKeyStopsWorking` | planned |
+| T-37 | E | Tenant A's issuer signs tokens for tenant B | Keys belong to one tenant, chosen by the request's host and never by the token | `TestS13_TokenFromAnotherTenantRejected` | planned |
+
+### B4: gateway to Postgres and Redis
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-38 | I | A query forgets the tenant filter | Row-level security as a second layer; the gateway's role does not own the tables and cannot bypass it | `TestS13_RowSecurityBlocksUnscopedQuery` | planned |
+| T-39 | I | Tenant setting stays on a pooled connection and leaks into the next request | Set it only inside a transaction | `TestS13_TenantSettingDoesNotLeakAcrossPool` | planned |
+| T-40 | E | Tenant A's API key works on tenant B's host | The key's tenant must match the host's tenant | `TestS13_KeyFromAnotherTenantRejected` | planned |
+| T-41 | T | Two tenants claim the same host | Unique host in the database as well as in the loader | `TestS13_HostBelongsToOneTenant` | planned |
+| T-42 | I | Stolen database reveals API keys | Store only SHA-256 of a 256-bit random key | `TestS10_OnlyHashIsStored` | planned |
+| T-43 | T | SQL injection | Parameters only, through generated queries | `gosec` in CI, and code review | planned |
+| T-44 | T | Client names collide in Redis and share or dodge a limit | Keys built from fixed-length internal IDs, never caller text | `TestS14_CountersCannotCollide` | planned |
+
+### B5: administration
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-45 | R | An admin change cannot be traced to anyone | Audit log, never holding full keys (S-28) | Audit test in M4 | later: M4. Until then `gatewayctl` writes a structured log line |
+| T-46 | E | A stolen console session or cross-site request | OpenID Connect, secure cookies, CSRF protection | Console tests in M4 | later: M4 |
+| T-47 | I | New API key ends up in shell history or logs | Print it once to the terminal; never accept a key as an argument | `TestS10_KeyIsShownOnce` | planned |
+| T-48 | T | A vulnerable dependency or altered CI action | `govulncheck`, `gitleaks`, and actions pinned by commit | `make vuln`, `make secrets` | built |
+
+### Webhooks
+
+Milestone 3 adds signed deliveries. Forged events, replays, and redirects to private addresses will be added here before that code is written.
+
+## Out of scope
+
+Internet-scale denial of service, a web application firewall, a hostile operator or host, and flaws in a tenant's own token issuer.
+
+## Risks accepted for now
+
+1. **Stolen bearer tokens and keys work until they expire or are revoked (T-25).** A revoked key can work for up to 10 more seconds.
+2. **A broken backend can affect other callers of its own route (T-32).**
+3. **Backends must be protected from direct calls by their owner until mutual TLS exists (T-29).**
