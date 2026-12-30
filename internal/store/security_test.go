@@ -276,6 +276,14 @@ func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 	want := []string{
 		"gateway_admin api_keys INSERT", "gateway_admin api_keys SELECT", "gateway_admin api_keys.revoked_at UPDATE",
 		"gateway_admin clients INSERT", "gateway_admin clients SELECT",
+		// The operator's switch-off: no URL, body, or secret.
+		"gateway_admin clients.disabled_at UPDATE",
+		"gateway_admin webhook_endpoints.tenant_id SELECT", "gateway_admin webhook_endpoints.id SELECT",
+		"gateway_admin webhook_endpoints.client_id SELECT", "gateway_admin webhook_endpoints.disabled_reason SELECT",
+		"gateway_admin webhook_endpoints.disabled_reason UPDATE",
+		"gateway_admin webhook_deliveries.tenant_id SELECT", "gateway_admin webhook_deliveries.id SELECT",
+		"gateway_admin webhook_deliveries.endpoint_id SELECT", "gateway_admin webhook_deliveries.state SELECT",
+		"gateway_admin webhook_deliveries.state UPDATE", "gateway_admin webhook_deliveries.next_attempt_at UPDATE",
 		"gateway_admin issuers DELETE", "gateway_admin issuers INSERT", "gateway_admin issuers SELECT",
 		"gateway_admin routes DELETE", "gateway_admin routes INSERT", "gateway_admin routes SELECT",
 		"gateway_admin tenants INSERT", "gateway_admin tenants SELECT",
@@ -318,6 +326,7 @@ func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 		"gateway_worker webhook_deliveries.attempts UPDATE",
 		"gateway_worker webhook_deliveries.next_attempt_at UPDATE",
 		"gateway_worker webhook_deliveries.lease_until UPDATE",
+		"gateway_worker webhook_deliveries.claimed_at UPDATE",
 		"gateway_worker webhook_attempts SELECT",
 		"gateway_worker webhook_attempts INSERT",
 		"gateway_worker webhook_attempts.duration_ms UPDATE",

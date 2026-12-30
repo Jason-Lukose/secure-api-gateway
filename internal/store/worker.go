@@ -50,9 +50,15 @@ func (w *WorkerStore) Claim(ctx context.Context, limit, perEndpoint, perTenant i
 		if err := q.LockClaim(ctx); err != nil {
 			return fmt.Errorf("lock: %w", err)
 		}
+		if err := sweepDisabled(ctx, q); err != nil {
+			return err
+		}
+		if err := q.FailExhausted(ctx, webhook.MaxTries); err != nil {
+			return fmt.Errorf("fail deliveries with no try left: %w", err)
+		}
 		rows, err := q.ClaimDue(ctx, db.ClaimDueParams{
 			MaxJobs: clampInt32(limit), PerEndpoint: clampInt32(perEndpoint), PerTenant: clampInt32(perTenant),
-			LeaseSeconds: lease.Seconds(),
+			LeaseSeconds: lease.Seconds(), MaxTries: webhook.MaxTries,
 		})
 		if err != nil {
 			return fmt.Errorf("take due deliveries: %w", err)
@@ -91,12 +97,32 @@ func (w *WorkerStore) Claim(ctx context.Context, limit, perEndpoint, perTenant i
 	return jobs, nil
 }
 
+// sweepDisabled fails a further batch of the deliveries that disabled endpoints
+// still have pending. With none, it costs one probe for each disabled endpoint.
+func sweepDisabled(ctx context.Context, q *db.Queries) error {
+	endpoints, err := q.LockDisabledBacklogs(ctx)
+	if err != nil {
+		return fmt.Errorf("find disabled backlogs: %w", err)
+	}
+	left := failBatch
+	for _, e := range endpoints {
+		n, err := failPending(ctx, q, e.TenantID, e.ID, left)
+		if err != nil {
+			return err
+		}
+		if left -= int32(n); left <= 0 { //nolint:gosec // n is at most left
+			break
+		}
+	}
+	return nil
+}
+
 // Finish implements webhook.Queue.
 func (w *WorkerStore) Finish(ctx context.Context, j webhook.Job, r webhook.Result, minFailures int, disableAfter time.Duration) error {
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		// The endpoint first: the lock order.
-		_, err := q.LockEndpointForResult(ctx, db.LockEndpointForResultParams{TenantID: j.Tenant, ID: j.EndpointID})
+		endpoint, err := q.LockEndpointForResult(ctx, db.LockEndpointForResultParams{TenantID: j.Tenant, ID: j.EndpointID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted, and its log with it
 		}
@@ -107,12 +133,12 @@ func (w *WorkerStore) Finish(ctx context.Context, j webhook.Job, r webhook.Resul
 		switch {
 		case r.Outcome == "":
 			state = webhook.Succeeded
-		case r.Retry > 0:
+		case r.Retry > 0 && !endpoint.DisabledReason.Valid:
 			state = webhook.Pending
 		}
 		current, err := q.ApplyResult(ctx, db.ApplyResultParams{
 			TenantID: j.Tenant, ID: j.DeliveryID, EndpointID: j.EndpointID, Attempt: clampInt32(j.Attempt),
-			NewState: string(state), RetrySeconds: r.Retry.Seconds(),
+			NewState: string(state), RetrySeconds: r.Retry.Seconds(), MaxTries: webhook.MaxTries,
 		})
 		if err != nil {
 			return fmt.Errorf("update delivery: %w", err)
@@ -146,6 +172,9 @@ func (w *WorkerStore) Finish(ctx context.Context, j webhook.Job, r webhook.Resul
 		if r.Outcome == webhook.OutcomeInternal {
 			return nil // our fault, so it must not turn the partner's endpoint off
 		}
+		if endpoint.DisabledReason.Valid {
+			return nil // already off: nothing more to count
+		}
 		disabled, err := q.CountFailure(ctx, db.CountFailureParams{
 			TenantID: j.Tenant, ID: j.EndpointID, Reason: text(string(r.Disable)),
 			MinFailures: clampInt32(minFailures), DisableAfterSeconds: disableAfter.Seconds(),
@@ -154,9 +183,8 @@ func (w *WorkerStore) Finish(ctx context.Context, j webhook.Job, r webhook.Resul
 			return fmt.Errorf("count failure: %w", err)
 		}
 		if disabled.Valid {
-			err := q.FailPendingDeliveries(ctx, db.FailPendingDeliveriesParams{TenantID: j.Tenant, EndpointID: j.EndpointID})
-			if err != nil {
-				return fmt.Errorf("fail pending deliveries: %w", err)
+			if _, err := failPending(ctx, q, j.Tenant, j.EndpointID, failBatch); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -172,9 +200,12 @@ func (w *WorkerStore) Purge(ctx context.Context, keep time.Duration) error {
 	if keep <= 0 {
 		return fmt.Errorf("store: purge: keep must be positive, not %s", keep)
 	}
-	q := db.New(w.pool)
 	for {
-		n, err := q.PurgeEvents(ctx, db.PurgeEventsParams{KeepSeconds: keep.Seconds(), Batch: purgeBatch})
+		var n int64
+		err := w.purging(ctx, func(q *db.Queries) (err error) {
+			n, err = q.PurgeEvents(ctx, db.PurgeEventsParams{KeepSeconds: keep.Seconds(), Batch: purgeBatch})
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("store: purge events: %w", err)
 		}
@@ -182,8 +213,19 @@ func (w *WorkerStore) Purge(ctx context.Context, keep time.Duration) error {
 			break
 		}
 	}
-	if err := q.PurgeSecrets(ctx); err != nil {
+	if err := w.purging(ctx, func(q *db.Queries) error { return q.PurgeSecrets(ctx) }); err != nil {
 		return fmt.Errorf("store: purge secrets: %w", err)
 	}
 	return nil
+}
+
+// purging runs one batch in a transaction that no endpoint delete overlaps.
+func (w *WorkerStore) purging(ctx context.Context, fn func(*db.Queries) error) error {
+	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.LockPurge(ctx); err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		return fn(q)
+	})
 }

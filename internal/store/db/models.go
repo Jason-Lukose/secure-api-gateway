@@ -20,9 +20,10 @@ type ApiKey struct {
 }
 
 type Client struct {
-	TenantID  string
-	ID        string
-	CreatedAt pgtype.Timestamptz
+	TenantID   string
+	ID         string
+	CreatedAt  pgtype.Timestamptz
+	DisabledAt pgtype.Timestamptz
 }
 
 type Issuer struct {
@@ -78,6 +79,7 @@ type WebhookDelivery struct {
 	RoundStart    int32
 	NextAttemptAt pgtype.Timestamptz
 	LeaseUntil    pgtype.Timestamptz
+	ClaimedAt     pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
 }
 

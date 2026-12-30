@@ -2,6 +2,10 @@
 -- publishes an event for one client, which makes one delivery for each endpoint.
 
 -- +goose Up
+-- Set while the operator has switched the client off: its keys are refused, it
+-- gets no events, and it cannot turn its endpoints on.
+ALTER TABLE clients ADD COLUMN disabled_at timestamptz;
+
 CREATE TABLE webhook_endpoints (
     tenant_id       text        NOT NULL,
     id              text        NOT NULL CHECK (id ~ '^we_[a-z2-7]{26}$'),
@@ -9,7 +13,7 @@ CREATE TABLE webhook_endpoints (
     url             text        NOT NULL CHECK (length(url) BETWEEN 1 AND 2048),
     event_types     text[]      NOT NULL CHECK (array_position(event_types, NULL) IS NULL), -- empty: all
     -- NULL while the endpoint is on.
-    disabled_reason text        CHECK (disabled_reason IN ('by_owner', 'gone', 'failing')),
+    disabled_reason text        CHECK (disabled_reason IN ('by_owner', 'gone', 'failing', 'by_operator')),
     failures        integer     NOT NULL DEFAULT 0, -- failed attempts since the last success
     failing_since   timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now(),
@@ -65,6 +69,7 @@ CREATE TABLE webhook_deliveries (
     -- it on the failed delivery: the request is still running and counts against
     -- the caps until its result arrives or the lease runs out.
     lease_until     timestamptz,
+    claimed_at      timestamptz, -- when the latest attempt was claimed
     created_at      timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id),
     -- client_id is in both references, so an event can never go to an endpoint
@@ -77,6 +82,8 @@ CREATE INDEX ON webhook_deliveries (tenant_id, endpoint_id, next_attempt_at) WHE
 CREATE INDEX ON webhook_deliveries (tenant_id, client_id, created_at DESC, id DESC);
 CREATE INDEX ON webhook_deliveries (tenant_id, client_id, event_id);
 CREATE INDEX ON webhook_deliveries (tenant_id, endpoint_id) WHERE lease_until IS NOT NULL; -- running attempts
+-- When an endpoint last had a turn: claiming takes the one that waited longest.
+CREATE INDEX ON webhook_deliveries (tenant_id, endpoint_id, claimed_at DESC) WHERE claimed_at IS NOT NULL;
 
 -- The row is written before the request is sent, so an attempt is on record even if
 -- the worker dies during it. duration_ms is NULL until the result is known.
@@ -110,6 +117,9 @@ CREATE POLICY one_tenant ON webhook_secrets    TO gateway_app USING (tenant_id =
 CREATE POLICY one_tenant ON webhook_events     TO gateway_app USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 CREATE POLICY one_tenant ON webhook_deliveries TO gateway_app USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 CREATE POLICY one_tenant ON webhook_attempts   TO gateway_app USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+-- The operator's tool turns a client's endpoints off, one tenant at a time.
+CREATE POLICY one_tenant_admin ON webhook_endpoints  TO gateway_admin USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+CREATE POLICY one_tenant_admin ON webhook_deliveries TO gateway_admin USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 -- Publishing checks that the receiving client exists.
 CREATE POLICY one_tenant_app ON clients FOR SELECT TO gateway_app USING (tenant_id = current_setting('app.tenant_id', true));
 
@@ -136,7 +146,13 @@ DO $$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO gateway_worker', cur
 GRANT USAGE ON SCHEMA public TO gateway_worker;
 GRANT SELECT ON webhook_endpoints, webhook_secrets, webhook_events, webhook_deliveries, webhook_attempts TO gateway_worker;
 GRANT UPDATE (disabled_reason, failures, failing_since) ON webhook_endpoints TO gateway_worker;
-GRANT UPDATE (state, attempts, next_attempt_at, lease_until) ON webhook_deliveries TO gateway_worker;
+GRANT UPDATE (state, attempts, next_attempt_at, lease_until, claimed_at) ON webhook_deliveries TO gateway_worker;
 GRANT INSERT ON webhook_attempts TO gateway_worker;
 GRANT UPDATE (duration_ms, status_code, error) ON webhook_attempts TO gateway_worker;
 GRANT DELETE ON webhook_events, webhook_secrets TO gateway_worker; -- old ones
+
+-- Switching a client off. It reads only what it needs to find the rows, never a
+-- URL, a body, or a secret.
+GRANT UPDATE (disabled_at) ON clients TO gateway_admin;
+GRANT SELECT (tenant_id, id, client_id, disabled_reason), UPDATE (disabled_reason) ON webhook_endpoints TO gateway_admin;
+GRANT SELECT (tenant_id, id, endpoint_id, state), UPDATE (state, next_attempt_at) ON webhook_deliveries TO gateway_admin;

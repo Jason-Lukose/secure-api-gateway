@@ -21,6 +21,11 @@ import (
 // badText is Postgres refusing a NUL byte or broken UTF-8 in a parameter.
 const badText = "22021"
 
+// failBatch is how many pending deliveries one transaction fails when an
+// endpoint is turned off. Claim fails the rest, so a disable never outlasts the
+// statement timeout. A variable so that tests can make it small.
+var failBatch int32 = 5000
+
 // webhooks is the API's view of webhooks, connected as gateway_app.
 type webhooks struct{ pool *pgxpool.Pool }
 
@@ -44,7 +49,10 @@ func (w webhooks) run(ctx context.Context, op, tenant string, fn func(*db.Querie
 func (w webhooks) CreateEndpoint(ctx context.Context, e webhook.Endpoint, first webhook.Secret) (webhook.Endpoint, error) {
 	var out webhook.Endpoint
 	err := w.run(ctx, "create endpoint", e.Tenant, func(q *db.Queries) error {
-		if err := q.LockClientEndpoints(ctx, db.LockClientEndpointsParams{TenantID: e.Tenant, ClientID: e.ClientID}); err != nil {
+		if err := q.LockClient(ctx, db.LockClientParams{TenantID: e.Tenant, ClientID: e.ClientID}); err != nil {
+			return err
+		}
+		if err := checkClient(ctx, q, e.Tenant, e.ClientID); err != nil {
 			return err
 		}
 		n, err := q.CountEndpoints(ctx, db.CountEndpointsParams{TenantID: e.Tenant, ClientID: e.ClientID})
@@ -57,10 +65,6 @@ func (w webhooks) CreateEndpoint(ctx context.Context, e webhook.Endpoint, first 
 		row, err := q.InsertEndpoint(ctx, db.InsertEndpointParams{
 			TenantID: e.Tenant, ID: e.ID, ClientID: e.ClientID, Url: e.URL, EventTypes: orEmpty(e.EventTypes),
 		})
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation {
-			return webhook.ErrNoClient
-		}
 		if err != nil {
 			return err
 		}
@@ -110,6 +114,9 @@ func (w webhooks) Endpoints(ctx context.Context, tenant, client string, p webhoo
 
 func (w webhooks) DeleteEndpoint(ctx context.Context, tenant, client, id string) error {
 	return w.run(ctx, "delete endpoint", tenant, func(q *db.Queries) error {
+		if err := q.ShareWithPurge(ctx); err != nil {
+			return err
+		}
 		n, err := q.DeleteEndpoint(ctx, db.DeleteEndpointParams{TenantID: tenant, ClientID: client, ID: id})
 		if err == nil && n == 0 {
 			err = webhook.ErrNotFound
@@ -119,29 +126,25 @@ func (w webhooks) DeleteEndpoint(ctx context.Context, tenant, client, id string)
 }
 
 func (w webhooks) SetEnabled(ctx context.Context, tenant, client, id string, enabled bool) (webhook.Endpoint, error) {
+	if enabled {
+		return w.enable(ctx, tenant, client, id)
+	}
 	var out webhook.Endpoint
-	err := w.run(ctx, "set endpoint enabled", tenant, func(q *db.Queries) error {
-		// The lock waits for publishes under way, so that none of their
-		// deliveries stays pending after a disable.
+	err := w.run(ctx, "disable endpoint", tenant, func(q *db.Queries) error {
+		// The lock waits for publishes under way, so that their deliveries are
+		// seen by the statements below.
 		if _, err := q.LockEndpoint(ctx, db.LockEndpointParams{TenantID: tenant, ClientID: client, ID: id}); err != nil {
 			return err
 		}
-		if enabled {
-			if err := q.EnableEndpoint(ctx, db.EnableEndpointParams{TenantID: tenant, ClientID: client, ID: id}); err != nil {
-				return err
-			}
-		} else {
-			err := q.DisableEndpoint(ctx, db.DisableEndpointParams{
-				TenantID: tenant, ClientID: client, ID: id, Reason: string(webhook.DisabledByOwner),
-			})
-			if err != nil {
-				return err
-			}
-			if err := q.FailPendingDeliveries(ctx, db.FailPendingDeliveriesParams{TenantID: tenant, EndpointID: id}); err != nil {
-				return err
-			}
+		err := q.DisableEndpoint(ctx, db.DisableEndpointParams{
+			TenantID: tenant, ClientID: client, ID: id, Reason: string(webhook.DisabledByOwner),
+		})
+		if err != nil {
+			return err
 		}
-		var err error
+		if _, err := failPending(ctx, q, tenant, id, failBatch); err != nil {
+			return err
+		}
 		out, err = getEndpoint(ctx, q, tenant, client, id)
 		return err
 	})
@@ -149,6 +152,62 @@ func (w webhooks) SetEnabled(ctx context.Context, tenant, client, id string, ena
 		return webhook.Endpoint{}, err
 	}
 	return out, nil
+}
+
+// enable first fails what a disable left pending, one transaction a batch, and
+// turns the endpoint on only in the transaction that finds nothing left. So no
+// old delivery revives, however large the backlog.
+func (w webhooks) enable(ctx context.Context, tenant, client, id string) (webhook.Endpoint, error) {
+	for {
+		var (
+			out    webhook.Endpoint
+			done   bool
+			failed int64
+		)
+		err := w.run(ctx, "enable endpoint", tenant, func(q *db.Queries) error {
+			if err := q.ShareClient(ctx, db.ShareClientParams{TenantID: tenant, ClientID: client}); err != nil {
+				return err
+			}
+			row, err := q.LockEndpoint(ctx, db.LockEndpointParams{TenantID: tenant, ClientID: client, ID: id})
+			if err != nil {
+				return err
+			}
+			if err := checkClient(ctx, q, tenant, client); errors.Is(err, webhook.ErrNoClient) {
+				return webhook.ErrEndpointDisabled // switched off by the operator
+			} else if err != nil {
+				return err
+			}
+			if row.DisabledReason.Valid {
+				if failed, err = failPending(ctx, q, tenant, id, failBatch); err != nil {
+					return err
+				}
+				left, err := q.HasPending(ctx, db.HasPendingParams{TenantID: tenant, EndpointID: id})
+				if err != nil || left {
+					return err // commit this batch and come back
+				}
+			}
+			if err := q.EnableEndpoint(ctx, db.EnableEndpointParams{TenantID: tenant, ClientID: client, ID: id}); err != nil {
+				return err
+			}
+			done = true
+			out, err = getEndpoint(ctx, q, tenant, client, id)
+			return err
+		})
+		switch {
+		case ctx.Err() != nil && (err != nil || !done):
+			return webhook.Endpoint{}, fmt.Errorf("store: enable endpoint: %w", ctx.Err())
+		case err != nil:
+			return webhook.Endpoint{}, err
+		case done:
+			return out, nil
+		}
+		if failed == 0 { // what is left is locked by someone else
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
 }
 
 func (w webhooks) AddSecret(ctx context.Context, tenant, client, id string, s webhook.Secret, oldExpires time.Time) (webhook.Endpoint, error) {
@@ -199,9 +258,11 @@ func (w webhooks) Publish(ctx context.Context, e webhook.Event) (webhook.Event, 
 		repeated   bool
 	)
 	err := w.run(ctx, "publish", e.Tenant, func(q *db.Queries) error {
-		known, err := q.ClientExists(ctx, db.ClientExistsParams{TenantID: e.Tenant, ID: e.ClientID})
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == badText || err == nil && !known {
+		err := q.ShareClient(ctx, db.ShareClientParams{TenantID: e.Tenant, ClientID: e.ClientID})
+		if err == nil {
+			err = checkClient(ctx, q, e.Tenant, e.ClientID)
+		}
+		if hasCode(err, badText) {
 			return webhook.ErrNoClient
 		}
 		if err != nil {
@@ -342,6 +403,24 @@ func (w webhooks) Replay(ctx context.Context, tenant, client, id string) (webhoo
 		return webhook.Delivery{}, err
 	}
 	return out, nil
+}
+
+// checkClient returns ErrNoClient for a client that is unknown or switched off.
+func checkClient(ctx context.Context, q *db.Queries, tenant, client string) error {
+	active, err := q.ClientActive(ctx, db.ClientActiveParams{TenantID: tenant, ID: client})
+	if err == nil && !active {
+		err = webhook.ErrNoClient
+	}
+	return err
+}
+
+// failPending fails up to limit pending deliveries of an endpoint.
+func failPending(ctx context.Context, q *db.Queries, tenant, endpoint string, limit int32) (int64, error) {
+	n, err := q.FailPendingBatch(ctx, db.FailPendingBatchParams{TenantID: tenant, EndpointID: endpoint, Batch: limit})
+	if err != nil {
+		return 0, fmt.Errorf("fail pending deliveries: %w", err)
+	}
+	return n, nil
 }
 
 func getEndpoint(ctx context.Context, q *db.Queries, tenant, client, id string) (webhook.Endpoint, error) {

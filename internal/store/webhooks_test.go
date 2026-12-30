@@ -512,9 +512,9 @@ func TestS21_FailingEndpointIsDisabled(t *testing.T) {
 func TestDisabledEndpointsAreNeverClaimed(t *testing.T) {
 	h := newHooks(t)
 	h.endpoint()
-	h.publish(1)
-	// A pending delivery on a disabled endpoint should not exist; claiming must
-	// not depend on that.
+	h.publish(3)
+	// Claiming must not depend on the leftovers of a disable having been failed.
+	smallBatches(t, 1)
 	h.exec("UPDATE webhook_endpoints SET disabled_reason = 'by_owner'")
 	if jobs := h.claim(10, 10, 10); len(jobs) != 0 {
 		t.Errorf("claimed: %+v", jobs)
@@ -584,12 +584,14 @@ func TestWebhookWritersDoNotDeadlock(t *testing.T) {
 		eps = append(eps, h.endpoint())
 	}
 	h.publish(20)
+	h.endpointFor(h.tenant, "other")
+	smallBatches(t, 3) // so that sweeping and enabling take several steps
 	deadline := time.Now().Add(3 * time.Second)
-	for _, err := range parallel(10, func(i int) error {
+	for _, err := range parallel(12, func(i int) error {
 		for n := 0; time.Now().Before(deadline); n++ {
 			ep := eps[(i+n)%len(eps)]
 			var err error
-			switch i % 5 {
+			switch i % 6 {
 			case 0:
 				_, _, _, err = h.st.Publish(h.ctx, newEvent(h.tenant, "acme", random(), "a"))
 			case 1, 2:
@@ -608,9 +610,34 @@ func TestWebhookWritersDoNotDeadlock(t *testing.T) {
 				list, err = h.st.Deliveries(h.ctx, h.tenant, "acme", webhook.DeliveryFilter{State: webhook.Failed}, webhook.Page{Limit: 5})
 				for _, d := range list {
 					_, errReplay := h.st.Replay(h.ctx, h.tenant, "acme", d.ID)
-					if errReplay != nil && !errors.Is(errReplay, webhook.ErrEndpointDisabled) && !errors.Is(errReplay, webhook.ErrStillPending) {
+					if errReplay != nil && !errors.Is(errReplay, webhook.ErrEndpointDisabled) && !errors.Is(errReplay, webhook.ErrStillPending) &&
+						!errors.Is(errReplay, webhook.ErrNotFound) { // purged or deleted since the list
 						err = errors.Join(err, errReplay)
 					}
+				}
+			case 5:
+				if i == 5 { // delete an endpoint that has deliveries
+					var doomed webhook.Endpoint
+					doomed, err = h.st.CreateEndpoint(h.ctx, newEndpoint(h.tenant, "acme"), newSecret())
+					if err == nil {
+						_, _, _, err = h.st.Publish(h.ctx, newEvent(h.tenant, "acme", random(), "a"))
+						err = errors.Join(err, h.st.DeleteEndpoint(h.ctx, h.tenant, "acme", doomed.ID))
+					}
+					break
+				}
+				// Purge old events, and switch the other client off and on.
+				_, err = h.su.Exec(h.ctx, "UPDATE webhook_events SET created_at = now() - interval '31 days' WHERE random() < 0.2")
+				_, _, _, errPublish := h.st.Publish(h.ctx, newEvent(h.tenant, "other", random(), "a"))
+				err = errors.Join(err, errPublish,
+					h.worker.Purge(h.ctx, 30*24*time.Hour),
+					h.admin.SetClientEnabled(h.ctx, h.tenant, "other", false),
+					h.admin.SetClientEnabled(h.ctx, h.tenant, "other", true))
+				var theirs []webhook.Endpoint
+				theirs, errList := h.st.Endpoints(h.ctx, h.tenant, "other", webhook.Page{Limit: 10})
+				err = errors.Join(err, errList)
+				for _, e := range theirs {
+					_, errEnable := h.st.SetEnabled(h.ctx, h.tenant, "other", e.ID, true)
+					err = errors.Join(err, errEnable)
 				}
 			}
 			if err != nil {
@@ -623,6 +650,9 @@ func TestWebhookWritersDoNotDeadlock(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	h.claim(1, 1, 1) // fails anything a disable skipped because it was locked
+	smallBatches(t, 5000)
+	h.claim(1, 1, 1)
 	if n := h.count(`SELECT count(*) FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
 		WHERE d.state = 'pending' AND e.disabled_reason IS NOT NULL`); n != 0 {
 		t.Errorf("%d deliveries pending on disabled endpoints", n)

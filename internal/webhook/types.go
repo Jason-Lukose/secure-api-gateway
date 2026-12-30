@@ -21,6 +21,7 @@ const (
 	MaxEventBytes         = 256 << 10
 	MaxEndpointsPerClient = 10
 	MaxActiveSecrets      = 2
+	MaxTries              = 8 // attempts since publishing or the latest replay
 )
 
 // Errors that the API turns into responses.
@@ -39,9 +40,10 @@ type DisabledReason string
 
 // The reasons.
 const (
-	DisabledByOwner DisabledReason = "by_owner"
-	DisabledGone    DisabledReason = "gone"    // it answered 410
-	DisabledFailing DisabledReason = "failing" // it failed for too long
+	DisabledByOwner    DisabledReason = "by_owner"
+	DisabledGone       DisabledReason = "gone"        // it answered 410
+	DisabledFailing    DisabledReason = "failing"     // it failed for too long
+	DisabledByOperator DisabledReason = "by_operator" // the client was turned off
 )
 
 // State of a delivery.

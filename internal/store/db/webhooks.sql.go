@@ -13,16 +13,19 @@ import (
 
 const applyResult = `-- name: ApplyResult :execrows
 UPDATE webhook_deliveries
-SET state = $1::text,
-    next_attempt_at = CASE WHEN $1::text = 'pending'
-                           THEN clock_timestamp() + make_interval(secs => $2::float8) END,
+SET state = CASE WHEN $1::text = 'pending' AND attempts - round_start >= $2::int
+                 THEN 'failed' ELSE $1::text END,
+    next_attempt_at = CASE WHEN $1::text = 'pending' AND attempts - round_start < $2::int
+                           THEN clock_timestamp() + make_interval(secs => $3::float8) END,
     lease_until = NULL
-WHERE tenant_id = $3 AND id = $4 AND endpoint_id = $5
-  AND attempts = $6 AND state = 'pending' AND lease_until IS NOT NULL
+WHERE tenant_id = $4 AND id = $5 AND endpoint_id = $6
+  AND attempts = $7 AND lease_until IS NOT NULL
+  AND (state = 'pending' OR (state = 'failed' AND $1::text = 'succeeded'))
 `
 
 type ApplyResultParams struct {
 	NewState     string
+	MaxTries     int32
 	RetrySeconds float64
 	TenantID     string
 	ID           string
@@ -30,12 +33,14 @@ type ApplyResultParams struct {
 	Attempt      int32
 }
 
-// Only the latest attempt of a pending delivery that still holds its lease may
-// change it: a later claim raises attempts, and a disable or replay changes
-// state or clears the lease.
+// Only the latest attempt of a delivery that still holds its lease may change it:
+// a later claim raises attempts, and a replay clears the lease. A delivery that a
+// disable failed while the request ran can still succeed, but nothing else.
+// A retry is refused when no try is left.
 func (q *Queries) ApplyResult(ctx context.Context, arg ApplyResultParams) (int64, error) {
 	result, err := q.db.Exec(ctx, applyResult,
 		arg.NewState,
+		arg.MaxTries,
 		arg.RetrySeconds,
 		arg.TenantID,
 		arg.ID,
@@ -56,8 +61,14 @@ WITH running AS (
     GROUP BY tenant_id, endpoint_id
 ), tenant_running AS (
     SELECT tenant_id, sum(n) AS n FROM running GROUP BY tenant_id
+), failing_running AS (
+    SELECT r.tenant_id, sum(r.n) AS n
+    FROM running r
+    JOIN webhook_endpoints f ON f.tenant_id = r.tenant_id AND f.id = r.endpoint_id
+    WHERE f.failures > 0
+    GROUP BY r.tenant_id
 ), candidates AS (
-    SELECT e.tenant_id, due.id, due.next_attempt_at,
+    SELECT e.tenant_id, due.id, due.next_attempt_at, e.failures > 0 AS failing, last.claimed_at AS last_claimed,
            COALESCE(r.n, 0) + row_number() OVER (PARTITION BY e.tenant_id, e.id ORDER BY due.next_attempt_at, due.id) AS endpoint_slot
     FROM webhook_endpoints e
     LEFT JOIN running r ON r.tenant_id = e.tenant_id AND r.endpoint_id = e.id
@@ -66,21 +77,35 @@ WITH running AS (
         FROM webhook_deliveries p
         WHERE p.tenant_id = e.tenant_id AND p.endpoint_id = e.id
           AND p.state = 'pending' AND p.next_attempt_at <= statement_timestamp()
+          AND p.attempts - p.round_start < $1::int
         ORDER BY p.next_attempt_at
-        LIMIT $1::int
+        LIMIT $2::int
     ) due
+    LEFT JOIN LATERAL (
+        SELECT h.claimed_at
+        FROM webhook_deliveries h
+        WHERE h.tenant_id = e.tenant_id AND h.endpoint_id = e.id AND h.claimed_at IS NOT NULL
+        ORDER BY h.claimed_at DESC
+        LIMIT 1
+    ) last ON true
     WHERE e.disabled_reason IS NULL
-), ranked AS (
-    SELECT c.tenant_id, c.id, c.next_attempt_at, c.endpoint_slot,
-           COALESCE(t.n, 0) + row_number() OVER (PARTITION BY c.tenant_id ORDER BY c.endpoint_slot, c.next_attempt_at, c.id) AS tenant_slot
+), shared AS (
+    SELECT c.tenant_id, c.id, c.next_attempt_at, c.failing, c.last_claimed, c.endpoint_slot,
+           row_number() OVER (PARTITION BY c.tenant_id, c.failing ORDER BY c.endpoint_slot, c.last_claimed NULLS FIRST, c.next_attempt_at, c.id) AS kind_place
     FROM candidates c
-    LEFT JOIN tenant_running t ON t.tenant_id = c.tenant_id
-    WHERE c.endpoint_slot <= $1::int
+    WHERE c.endpoint_slot <= $2::int
+), ranked AS (
+    SELECT s.tenant_id, s.id, s.next_attempt_at, s.endpoint_slot, s.last_claimed,
+           COALESCE(t.n, 0) + row_number() OVER (PARTITION BY s.tenant_id ORDER BY s.endpoint_slot, s.last_claimed NULLS FIRST, s.next_attempt_at, s.id) AS tenant_slot
+    FROM shared s
+    LEFT JOIN tenant_running t ON t.tenant_id = s.tenant_id
+    LEFT JOIN failing_running f ON f.tenant_id = s.tenant_id
+    WHERE NOT s.failing OR COALESCE(f.n, 0) + s.kind_place <= ($3::int + 1) / 2
 ), chosen AS (
     SELECT tenant_id, id FROM ranked
-    WHERE tenant_slot <= $2::int
-    ORDER BY tenant_slot, endpoint_slot, next_attempt_at
-    LIMIT $3::int
+    WHERE tenant_slot <= $3::int
+    ORDER BY tenant_slot, endpoint_slot, last_claimed NULLS FIRST, next_attempt_at
+    LIMIT $4::int
 ), locked AS (
     SELECT d.tenant_id, d.id
     FROM webhook_deliveries d
@@ -90,8 +115,9 @@ WITH running AS (
 ), claimed AS (
     UPDATE webhook_deliveries d
     SET attempts = d.attempts + 1,
-        lease_until = statement_timestamp() + make_interval(secs => $4::float8),
-        next_attempt_at = statement_timestamp() + make_interval(secs => $4::float8)
+        lease_until = statement_timestamp() + make_interval(secs => $5::float8),
+        next_attempt_at = statement_timestamp() + make_interval(secs => $5::float8),
+        claimed_at = statement_timestamp()
     FROM locked l
     WHERE d.tenant_id = l.tenant_id AND d.id = l.id
     RETURNING d.tenant_id, d.id, d.client_id, d.endpoint_id, d.event_id, d.attempts, d.round_start
@@ -106,6 +132,7 @@ JOIN webhook_events ev ON ev.tenant_id = c.tenant_id AND ev.id = c.event_id
 `
 
 type ClaimDueParams struct {
+	MaxTries     int32
 	PerEndpoint  int32
 	PerTenant    int32
 	MaxJobs      int32
@@ -126,9 +153,13 @@ type ClaimDueRow struct {
 // statement_timestamp, not now(): the transaction may have waited for the lock.
 // Each endpoint gives at most per_endpoint rows by index, however many are pending.
 // A slot is a row's place counting the attempts already running; taking the lowest
-// slots first shares the work between tenants and endpoints.
+// slots first shares the work between tenants and endpoints. Among equal slots the
+// endpoint claimed longest ago goes first, so old backlogs cannot keep the turns.
+// Endpoints that are failing now share at most half of a tenant's slots; rows
+// refused for that are dropped before tenant slots are numbered.
 func (q *Queries) ClaimDue(ctx context.Context, arg ClaimDueParams) ([]ClaimDueRow, error) {
 	rows, err := q.db.Query(ctx, claimDue,
+		arg.MaxTries,
 		arg.PerEndpoint,
 		arg.PerTenant,
 		arg.MaxJobs,
@@ -161,17 +192,18 @@ func (q *Queries) ClaimDue(ctx context.Context, arg ClaimDueParams) ([]ClaimDueR
 	return items, nil
 }
 
-const clientExists = `-- name: ClientExists :one
-SELECT EXISTS (SELECT 1 FROM clients WHERE tenant_id = $1 AND id = $2)
+const clientActive = `-- name: ClientActive :one
+SELECT EXISTS (SELECT 1 FROM clients WHERE tenant_id = $1 AND id = $2 AND disabled_at IS NULL)
 `
 
-type ClientExistsParams struct {
+type ClientActiveParams struct {
 	TenantID string
 	ID       string
 }
 
-func (q *Queries) ClientExists(ctx context.Context, arg ClientExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, clientExists, arg.TenantID, arg.ID)
+// False for an unknown client and for one that is switched off.
+func (q *Queries) ClientActive(ctx context.Context, arg ClientActiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, clientActive, arg.TenantID, arg.ID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -364,24 +396,53 @@ func (q *Queries) ExpireNewestSecret(ctx context.Context, arg ExpireNewestSecret
 	return err
 }
 
-const failPendingDeliveries = `-- name: FailPendingDeliveries :exec
-UPDATE webhook_deliveries SET state = 'failed', next_attempt_at = NULL
-WHERE tenant_id = $1 AND endpoint_id = $2 AND state = 'pending'
+const failExhausted = `-- name: FailExhausted :exec
+UPDATE webhook_deliveries SET state = 'failed', next_attempt_at = NULL, lease_until = NULL
+WHERE (tenant_id, id) IN (
+    SELECT p.tenant_id, p.id FROM webhook_deliveries p
+    WHERE p.lease_until <= statement_timestamp() AND p.state = 'pending'
+      AND p.attempts - p.round_start >= $1::int
+    FOR UPDATE SKIP LOCKED
+)
 `
 
-type FailPendingDeliveriesParams struct {
-	TenantID   string
-	EndpointID string
-}
-
-// lease_until stays, so that requests still running keep counting against the caps.
-func (q *Queries) FailPendingDeliveries(ctx context.Context, arg FailPendingDeliveriesParams) error {
-	_, err := q.db.Exec(ctx, failPendingDeliveries, arg.TenantID, arg.EndpointID)
+// A lease that ran out on the last try: the worker died, and there is no try
+// left. No attempt is added and the endpoint is not blamed. Such rows still have
+// a lease, so the small index of leases finds them.
+func (q *Queries) FailExhausted(ctx context.Context, maxTries int32) error {
+	_, err := q.db.Exec(ctx, failExhausted, maxTries)
 	return err
 }
 
+const failPendingBatch = `-- name: FailPendingBatch :execrows
+UPDATE webhook_deliveries SET state = 'failed', next_attempt_at = NULL
+WHERE (tenant_id, id) IN (
+    SELECT p.tenant_id, p.id FROM webhook_deliveries p
+    WHERE p.tenant_id = $1 AND p.endpoint_id = $2 AND p.state = 'pending'
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type FailPendingBatchParams struct {
+	TenantID   string
+	EndpointID string
+	Batch      int32
+}
+
+// One batch of a disabled endpoint's deliveries, so that no backlog is too big to
+// disable. Claim fails the rest. lease_until stays, so that requests still
+// running keep counting against the caps.
+func (q *Queries) FailPendingBatch(ctx context.Context, arg FailPendingBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failPendingBatch, arg.TenantID, arg.EndpointID, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getDelivery = `-- name: GetDelivery :one
-SELECT d.tenant_id, d.id, d.client_id, d.event_id, d.endpoint_id, d.state, d.attempts, d.round_start, d.next_attempt_at, d.lease_until, d.created_at, e.type AS event_type
+SELECT d.tenant_id, d.id, d.client_id, d.event_id, d.endpoint_id, d.state, d.attempts, d.round_start, d.next_attempt_at, d.lease_until, d.claimed_at, d.created_at, e.type AS event_type
 FROM webhook_deliveries d
 JOIN webhook_events e ON e.tenant_id = d.tenant_id AND e.client_id = d.client_id AND e.id = d.event_id
 WHERE d.tenant_id = $1 AND d.client_id = $2 AND d.id = $3
@@ -412,6 +473,7 @@ func (q *Queries) GetDelivery(ctx context.Context, arg GetDeliveryParams) (GetDe
 		&i.WebhookDelivery.RoundStart,
 		&i.WebhookDelivery.NextAttemptAt,
 		&i.WebhookDelivery.LeaseUntil,
+		&i.WebhookDelivery.ClaimedAt,
 		&i.WebhookDelivery.CreatedAt,
 		&i.EventType,
 	)
@@ -471,6 +533,23 @@ func (q *Queries) GetEventByKey(ctx context.Context, arg GetEventByKeyParams) (W
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const hasPending = `-- name: HasPending :one
+SELECT EXISTS (SELECT 1 FROM webhook_deliveries
+    WHERE tenant_id = $1 AND endpoint_id = $2 AND state = 'pending')
+`
+
+type HasPendingParams struct {
+	TenantID   string
+	EndpointID string
+}
+
+func (q *Queries) HasPending(ctx context.Context, arg HasPendingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPending, arg.TenantID, arg.EndpointID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const insertDelivery = `-- name: InsertDelivery :exec
@@ -676,6 +755,8 @@ type ListAttemptsRow struct {
 	Error      pgtype.Text
 }
 
+// The client filter cannot be tested through the store: GetDelivery has already
+// refused another client's delivery. It stays as a second guard.
 func (q *Queries) ListAttempts(ctx context.Context, arg ListAttemptsParams) ([]ListAttemptsRow, error) {
 	rows, err := q.db.Query(ctx, listAttempts, arg.TenantID, arg.ClientID, arg.DeliveryID)
 	if err != nil {
@@ -704,7 +785,7 @@ func (q *Queries) ListAttempts(ctx context.Context, arg ListAttemptsParams) ([]L
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
-SELECT d.tenant_id, d.id, d.client_id, d.event_id, d.endpoint_id, d.state, d.attempts, d.round_start, d.next_attempt_at, d.lease_until, d.created_at, e.type AS event_type
+SELECT d.tenant_id, d.id, d.client_id, d.event_id, d.endpoint_id, d.state, d.attempts, d.round_start, d.next_attempt_at, d.lease_until, d.claimed_at, d.created_at, e.type AS event_type
 FROM webhook_deliveries d
 JOIN webhook_events e ON e.tenant_id = d.tenant_id AND e.client_id = d.client_id AND e.id = d.event_id
 WHERE d.tenant_id = $1 AND d.client_id = $2
@@ -761,6 +842,7 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 			&i.WebhookDelivery.RoundStart,
 			&i.WebhookDelivery.NextAttemptAt,
 			&i.WebhookDelivery.LeaseUntil,
+			&i.WebhookDelivery.ClaimedAt,
 			&i.WebhookDelivery.CreatedAt,
 			&i.EventType,
 		); err != nil {
@@ -878,27 +960,62 @@ func (q *Queries) LockClaim(ctx context.Context) error {
 	return err
 }
 
-const lockClientEndpoints = `-- name: LockClientEndpoints :exec
+const lockClient = `-- name: LockClient :exec
 
-SELECT pg_advisory_xact_lock(hashtextextended('webhook.endpoints:' || $1::text || ':' || $2::text, 0))
+SELECT pg_advisory_xact_lock(hashtextextended('webhook.client:' || $1::text || ':' || $2::text, 0))
 `
 
-type LockClientEndpointsParams struct {
+type LockClientParams struct {
 	TenantID string
 	ClientID string
 }
 
-// Lock order, to avoid deadlocks: the endpoint row, then its deliveries, then
-// their attempts. Claim takes no endpoint lock and never waits for a row
-// (SKIP LOCKED), so it cannot be part of a cycle.
+// Lock order, to avoid deadlocks: the client's advisory lock, then endpoint rows
+// (several in ID order), then deliveries, then their attempts. Claim and the
+// batches that fail deliveries never wait for a row (SKIP LOCKED).
+// Deleting is the exception: removing an endpoint and purging events cascade to
+// the same deliveries from opposite ends, so an advisory lock keeps those two
+// apart (LockPurge, ShareWithPurge).
 //
 // The API's queries (gateway_app) filter by tenant and client. The worker's
 // (gateway_worker) serve every tenant.
-// Makes concurrent creates for one client count one after another, until commit.
-// The gateway may not lock rows of clients, so this is an advisory lock.
-func (q *Queries) LockClientEndpoints(ctx context.Context, arg LockClientEndpointsParams) error {
-	_, err := q.db.Exec(ctx, lockClientEndpoints, arg.TenantID, arg.ClientID)
+// Exclusive: creating endpoints (so that their count holds) and switching the
+// client off or on. The gateway may not lock rows of clients, so these are
+// advisory locks, held until commit.
+func (q *Queries) LockClient(ctx context.Context, arg LockClientParams) error {
+	_, err := q.db.Exec(ctx, lockClient, arg.TenantID, arg.ClientID)
 	return err
+}
+
+const lockClientEndpointRows = `-- name: LockClientEndpointRows :many
+SELECT id FROM webhook_endpoints WHERE tenant_id = $1 AND client_id = $2
+ORDER BY id
+FOR NO KEY UPDATE
+`
+
+type LockClientEndpointRowsParams struct {
+	TenantID string
+	ClientID string
+}
+
+func (q *Queries) LockClientEndpointRows(ctx context.Context, arg LockClientEndpointRowsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockClientEndpointRows, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockDelivery = `-- name: LockDelivery :one
@@ -923,6 +1040,40 @@ func (q *Queries) LockDelivery(ctx context.Context, arg LockDeliveryParams) (Loc
 	var i LockDeliveryRow
 	err := row.Scan(&i.State, &i.Running)
 	return i, err
+}
+
+const lockDisabledBacklogs = `-- name: LockDisabledBacklogs :many
+SELECT e.tenant_id, e.id FROM webhook_endpoints e
+WHERE e.disabled_reason IS NOT NULL
+  AND EXISTS (SELECT 1 FROM webhook_deliveries p
+      WHERE p.tenant_id = e.tenant_id AND p.endpoint_id = e.id AND p.state = 'pending')
+FOR SHARE OF e SKIP LOCKED
+`
+
+type LockDisabledBacklogsRow struct {
+	TenantID string
+	ID       string
+}
+
+// The lock keeps an enable out until the batch below is committed.
+func (q *Queries) LockDisabledBacklogs(ctx context.Context) ([]LockDisabledBacklogsRow, error) {
+	rows, err := q.db.Query(ctx, lockDisabledBacklogs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockDisabledBacklogsRow
+	for rows.Next() {
+		var i LockDisabledBacklogsRow
+		if err := rows.Scan(&i.TenantID, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockEndpoint = `-- name: LockEndpoint :one
@@ -981,6 +1132,15 @@ func (q *Queries) LockEndpointForResult(ctx context.Context, arg LockEndpointFor
 		&i.FailingSince,
 	)
 	return i, err
+}
+
+const lockPurge = `-- name: LockPurge :exec
+SELECT pg_advisory_xact_lock(hashtext('webhook.purge'))
+`
+
+func (q *Queries) LockPurge(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockPurge)
+	return err
 }
 
 const lockSubscribedEndpoints = `-- name: LockSubscribedEndpoints :many
@@ -1109,6 +1269,41 @@ func (q *Queries) ResetFailures(ctx context.Context, arg ResetFailuresParams) er
 	return err
 }
 
+const setClientDisabled = `-- name: SetClientDisabled :execrows
+UPDATE clients SET disabled_at = CASE WHEN $1::boolean THEN COALESCE(disabled_at, now()) END
+WHERE tenant_id = $2 AND id = $3
+`
+
+type SetClientDisabledParams struct {
+	Disabled bool
+	TenantID string
+	ID       string
+}
+
+// Disabling again keeps the first time.
+func (q *Queries) SetClientDisabled(ctx context.Context, arg SetClientDisabledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setClientDisabled, arg.Disabled, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const shareClient = `-- name: ShareClient :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('webhook.client:' || $1::text || ':' || $2::text, 0))
+`
+
+type ShareClientParams struct {
+	TenantID string
+	ClientID string
+}
+
+// Shared: publish, enable, and replay, which must not overlap a switch-off.
+func (q *Queries) ShareClient(ctx context.Context, arg ShareClientParams) error {
+	_, err := q.db.Exec(ctx, shareClient, arg.TenantID, arg.ClientID)
+	return err
+}
+
 const shareEndpoint = `-- name: ShareEndpoint :one
 SELECT disabled_reason FROM webhook_endpoints
 WHERE tenant_id = $1 AND client_id = $2 AND id = $3
@@ -1127,4 +1322,14 @@ func (q *Queries) ShareEndpoint(ctx context.Context, arg ShareEndpointParams) (p
 	var disabled_reason pgtype.Text
 	err := row.Scan(&disabled_reason)
 	return disabled_reason, err
+}
+
+const shareWithPurge = `-- name: ShareWithPurge :exec
+SELECT pg_advisory_xact_lock_shared(hashtext('webhook.purge'))
+`
+
+// Deletes of endpoints run side by side, never beside a purge batch.
+func (q *Queries) ShareWithPurge(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, shareWithPurge)
+	return err
 }

@@ -30,7 +30,10 @@ func (q *Queries) DeleteRoutes(ctx context.Context, tenantID string) error {
 }
 
 const getKey = `-- name: GetKey :one
-SELECT tenant_id, id, client_id, hash, scopes, expires_at, revoked_at, created_at FROM api_keys WHERE tenant_id = $1 AND id = $2
+SELECT k.tenant_id, k.id, k.client_id, k.hash, k.scopes, k.expires_at, k.revoked_at, k.created_at, c.disabled_at
+FROM api_keys k
+JOIN clients c ON c.tenant_id = k.tenant_id AND c.id = k.client_id
+WHERE k.tenant_id = $1 AND k.id = $2
 `
 
 type GetKeyParams struct {
@@ -38,18 +41,25 @@ type GetKeyParams struct {
 	ID       string
 }
 
-func (q *Queries) GetKey(ctx context.Context, arg GetKeyParams) (ApiKey, error) {
+type GetKeyRow struct {
+	ApiKey     ApiKey
+	DisabledAt pgtype.Timestamptz
+}
+
+// A key of a switched-off client is reported as revoked.
+func (q *Queries) GetKey(ctx context.Context, arg GetKeyParams) (GetKeyRow, error) {
 	row := q.db.QueryRow(ctx, getKey, arg.TenantID, arg.ID)
-	var i ApiKey
+	var i GetKeyRow
 	err := row.Scan(
-		&i.TenantID,
-		&i.ID,
-		&i.ClientID,
-		&i.Hash,
-		&i.Scopes,
-		&i.ExpiresAt,
-		&i.RevokedAt,
-		&i.CreatedAt,
+		&i.ApiKey.TenantID,
+		&i.ApiKey.ID,
+		&i.ApiKey.ClientID,
+		&i.ApiKey.Hash,
+		&i.ApiKey.Scopes,
+		&i.ApiKey.ExpiresAt,
+		&i.ApiKey.RevokedAt,
+		&i.ApiKey.CreatedAt,
+		&i.DisabledAt,
 	)
 	return i, err
 }
