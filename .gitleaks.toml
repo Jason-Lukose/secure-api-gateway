@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Our request IDs are 26 random characters, so one sometimes looks like a token.
+# Ignore exactly that shape, and only in local logs, which Git never sees.
+[[allowlists]]
+description = "Request IDs in local logs"
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^[A-Z2-7]{26}$''']
+paths = ['''(^|/)tmp/[^/]+\.log$''']
