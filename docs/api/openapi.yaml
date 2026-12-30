@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: Secure API Gateway - webhook API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Partners use this API to manage where they receive events. A company's own
     backend uses it to publish them.

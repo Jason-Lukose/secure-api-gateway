@@ -8,6 +8,10 @@ The version in the path (`/v1`) changes only when a correct client could break.
 
 The SDKs use the same rule for their own version numbers (semantic versioning).
 
+## 1.1.0
+
+- `disabled_reason` can be `by_company`: the API company turned the endpoint off in its console. The partner cannot turn it back on.
+
 ## 1.0.0
 
 First version: webhook endpoints, secret rotation, events, deliveries, and replay.

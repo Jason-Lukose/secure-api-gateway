@@ -16,7 +16,7 @@ build: ## Build all programs into bin/
 run: ## Start the gateway with public routes only (Ctrl-C stops both)
 	./scripts/local.sh run
 
-up: ## Start local Postgres and Redis (needs Docker)
+up: ## Start local Postgres, Redis, and Dex (needs Docker)
 	docker compose up -d --wait
 	docker compose exec -T postgres psql -qU postgres -v ON_ERROR_STOP=1 <deploy/local/initdb.sql
 

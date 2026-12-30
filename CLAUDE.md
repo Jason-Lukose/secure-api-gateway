@@ -5,14 +5,15 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 4 (Cloud and console) - planned in PLAN.md, waiting for approval. Milestones 1 to 3 are merged, so the MVP is complete.
-Done: proxy, limits, sign-in, tenant isolation, signed webhooks with retries and replay, webhook API, both SDKs, quick start.
-Next: part 4A (console, audit log, mutual TLS) on the laptop. Part 4B (cloud) needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
+Milestone: 4 (Cloud and console). Part 4A (laptop) is built on branch `cloud-console`, waiting for review and merge. Milestones 1 to 3 are merged, so the MVP is complete.
+Done: proxy, limits, sign-in, tenant isolation, signed webhooks with retries and replay, webhook API, both SDKs, quick start, console, audit log, mutual TLS, circuit breaker, Terraform (offline checks only).
+Next: part 4B (cloud) needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
 Jason asked to keep moving and to hold every quiz until the end of the project.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
-- Limits by address are wrong behind a load balancer (T-49). No connection cap per address (T-19).
+- Behind a load balancer, limits by address are right only with `CLOUD_RUN=true`, unproven until 4B (T-49).
+- One partner can open the circuit breaker for a whole tenant's backend (ADR 23).
 - API keys stop working about 10 seconds into a Postgres outage (ADR 10).
 - Many slow (not failing) endpoints of one tenant slow down its other partners' events (ADR 18).
 - G-16 demo GIF and G-17 video are not made.
@@ -25,9 +26,11 @@ Known issues:
 - Test: `make test` (`make smoke` for the running programs, `make attack` to attack them, `make fuzz` for the router)
 - Lint: `make lint`
 - Webhooks and SDKs: `make quickstart`, `make partner-demo`, `make sdk-typescript`, `make sdk-python`
+- Console: `make console-build`, then `make console`. Checks: `make console-test` (mock), `make console-e2e` (real)
+- Cloud files: `make cloud-check` (offline). `make cloud-up` creates real resources: never run it without a yes
 - Benchmark: `make bench`, `make bench-limits` (run nothing else at the same time)
 - All checks: `make acceptance`
-- Tear down: `make down` stops leftover local processes. Cloud teardown arrives in Milestone 4.
+- Tear down: `make down` stops leftover local processes. Cloud: `make cloud-down PROJECT=...`
 
 ## Architecture
 Request flow: listener limits -> request ID, log, trace -> route match (host chooses tenant) -> sign-in -> rate limit -> scopes -> body limit -> proxy with retry -> backend.
@@ -47,6 +50,10 @@ Webhooks: publish at `/_gateway/v1` (same steps, then `internal/platform`) -> Po
 - `internal/webhook`: signing, sealed secrets, delivery worker. `cmd/webhookworker` runs it with its own database role
 - `sdk/`: TypeScript and Python SDKs. `examples/partner-orders`: sample app built from public docs only
 - `internal/netguard`: blocks private addresses when connecting
+- `cmd/console`, `internal/console`: admin console server, sign-in, admin API. `console/`: its pages (Next.js, exported to static files)
+- `internal/traffic`: request counts for each minute, for the console's charts
+- `internal/secretsfile`: loads settings from one mounted secret in the cloud
+- `deploy/`: local Dex and Postgres setup, Dockerfile, Terraform. `.github/workflows/deploy.yml`: deploy, started by hand only
 - `internal/gateway`: joins the steps above
 - `internal/attack`: attack tests (build tag `attack`)
 - `cmd/gatewayctl`: operator tool. `cmd/sampleissuer`: local token issuer
