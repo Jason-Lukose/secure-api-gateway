@@ -84,7 +84,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-11 | E | Valid client without the needed scope | Every protected route lists its scopes; missing scope gives 403 | `TestS08_MissingScopeIsForbidden` | planned |
 | T-12 | E | Route created without a policy | Startup refuses it, and the request path checks again | `TestS11_PolicyIsRequiredAndKnown`, `TestS11_RouteWithoutPolicyIsDeniedAtRuntime` | built |
 | T-13 | E | Path the backend reads differently (`..`, `%2f`, double encoding) | Reject ambiguous paths | `TestS01_AmbiguousPath`, `FuzzMatch` | built |
-| T-14 | E | `/Admin` matches a looser route while the backend ignores letter case | Reject a path if ignoring case would select a different route | `TestS01_CaseCannotSelectAnotherRoute` | planned |
+| T-14 | E | `/Admin` matches a looser route while the backend ignores letter case | Reject a path if ignoring case would select a different route | `TestS01_CaseCannotSelectAnotherRoute` | built |
 | T-15 | T | Malformed query is changed on its way to the backend | Refuse it | `TestProxy_QueryIsForwardedExactlyOrRefused` | built |
 | T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | planned |
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |

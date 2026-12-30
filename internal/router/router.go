@@ -23,12 +23,19 @@ var (
 
 // Router is immutable after New, so it is safe for concurrent use.
 type Router struct {
-	hosts map[string][]*config.Route // longest path prefix first
+	// The same routes by host, twice: with prefixes as configured, and as
+	// rewritten by loosely. Both are sorted longest prefix first.
+	exact, loose map[string][]entry
+}
+
+type entry struct {
+	prefix string
+	route  *config.Route
 }
 
 // New builds a router from a private copy of routes.
 func New(routes []config.Route) (*Router, error) {
-	rt := &Router{hosts: make(map[string][]*config.Route)}
+	rt := &Router{exact: make(map[string][]entry), loose: make(map[string][]entry)}
 	for _, route := range routes { // route is already a copy of the struct
 		host, ok := routeHost(route.Host)
 		if !ok {
@@ -48,17 +55,23 @@ func New(routes []config.Route) (*Router, error) {
 			backend := *route.Backend
 			route.Backend = &backend
 		}
-		for _, other := range rt.hosts[host] {
-			if other.PathPrefix == route.PathPrefix {
-				return nil, fmt.Errorf("router: routes %q and %q have the same host and path prefix", other.ID, route.ID)
+		// Prefixes that a lenient backend cannot tell apart are refused: no
+		// request for either could be forwarded safely.
+		folded := loosely(route.PathPrefix)
+		for _, other := range rt.loose[host] {
+			if other.prefix == folded {
+				return nil, fmt.Errorf("router: routes %q and %q have the same host and path prefix, ignoring case and trailing dots", other.route.ID, route.ID)
 			}
 		}
-		rt.hosts[host] = append(rt.hosts[host], &route)
+		rt.exact[host] = append(rt.exact[host], entry{route.PathPrefix, &route})
+		rt.loose[host] = append(rt.loose[host], entry{folded, &route})
 	}
-	for _, list := range rt.hosts {
-		slices.SortFunc(list, func(a, b *config.Route) int {
-			return cmp.Compare(len(b.PathPrefix), len(a.PathPrefix))
-		})
+	for _, table := range []map[string][]entry{rt.exact, rt.loose} {
+		for _, list := range table {
+			slices.SortFunc(list, func(a, b entry) int {
+				return cmp.Compare(len(b.prefix), len(a.prefix))
+			})
+		}
 	}
 	return rt, nil
 }
@@ -84,15 +97,18 @@ func (rt *Router) Match(r *http.Request) (*config.Route, error) {
 	if !ok {
 		return nil, ErrNoRoute
 	}
-	list := rt.hosts[host]
-	route := longestPrefix(list, r.URL.Path)
+	exact, loose := rt.exact[host], rt.loose[host]
+	route := longestPrefix(exact, r.URL.Path)
 
-	// A backend may decode the path again, or drop ";" parameters (some Java
-	// servers do). If any such reading belongs to a different route, forwarding
-	// would get round that route's rules.
+	// A backend may decode the path again, drop ";" parameters (some Java
+	// servers do), ignore letter case, or trim dots and spaces. If any such
+	// reading belongs to a different route, forwarding would get round that
+	// route's rules.
 	for _, p := range paths {
-		if longestPrefix(list, p) != route || longestPrefix(list, stripParams(p)) != route {
-			return nil, ErrAmbiguousPath
+		for _, q := range []string{p, stripParams(p)} {
+			if longestPrefix(exact, q) != route || longestPrefix(loose, loosely(q)) != route {
+				return nil, ErrAmbiguousPath
+			}
 		}
 	}
 
@@ -104,11 +120,10 @@ func (rt *Router) Match(r *http.Request) (*config.Route, error) {
 
 // longestPrefix matches whole segments only: /orders matches /orders/1 but not
 // /orders-admin. list must be sorted longest prefix first.
-func longestPrefix(list []*config.Route, path string) *config.Route {
-	for _, route := range list {
-		p := route.PathPrefix
-		if p == "/" || path == p || strings.HasPrefix(path, p+"/") {
-			return route
+func longestPrefix(list []entry, path string) *config.Route {
+	for _, e := range list {
+		if e.prefix == "/" || path == e.prefix || strings.HasPrefix(path, e.prefix+"/") {
+			return e.route
 		}
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,8 @@ func testRoutes() []config.Route {
 		route("root", "api.acme.test", "/"),
 		route("orders", "api.acme.test", "/orders"),
 		route("special", "api.acme.test", "/orders/special"),
+		route("admin", "api.acme.test", "/admin"),
+		route("desks", "api.acme.test", "/desks"), // "k" and "s" have non-ASCII twins
 		route("globex", "api.globex.test", "/orders"),
 		route("v6", "::1", "/"),
 	}
@@ -118,7 +121,6 @@ func TestS01_PathPrefix(t *testing.T) {
 		{"api.acme.test", "/orders/", "orders"},
 		{"api.acme.test", "/orders/1", "orders"},
 		{"api.acme.test", "/orders-admin", "root"},
-		{"api.acme.test", "/Orders", "root"},
 		{"api.acme.test", "/orders/special", "special"},
 		{"api.acme.test", "/orders/special/1", "special"},
 		{"api.acme.test", "/orders/specials", "orders"},
@@ -188,6 +190,51 @@ func TestS01_AmbiguousPath(t *testing.T) {
 	}
 }
 
+// T-14: a backend that ignores case, or trims dots and spaces as Windows does,
+// must not read a path as belonging to a route the gateway did not pick.
+func TestS01_CaseCannotSelectAnotherRoute(t *testing.T) {
+	rt := newRouter(t)
+	refused := []string{
+		"/Admin", "/ADMIN/users", "/aDmIn/", "/Orders", "/orders/Special",
+		// combined with decoding and parameters
+		"/%41dmin", "/%2541dmin", "/Admin;x", "/%41dmin;x/1", "/Admin%3bx", "/orders;x/Special",
+		// trailing dots and spaces
+		"/admin.", "/admin...", "/admin%20", "/admin.%20./users", "/admin%2e", "/admin%2520",
+		"/Admin.;x", "/admin;x.", "/admin%20;x", "/orders./special", "/orders/special%20",
+		// Unicode case folding: long s (U+017F) and Kelvin sign (U+212A)
+		"/de%C5%BFks", "/des%E2%84%AAs", "/DE%C5%BF%E2%84%AAS/1", "/de%25C5%25BFks",
+		// dot segments once spaces are trimmed
+		"/orders/..%20/admin", "/orders/.%20", "/orders/.%20./x", "/orders/%20/x",
+	}
+	for _, target := range refused {
+		t.Run(target, func(t *testing.T) {
+			check(t, rt, request(t, "api.acme.test", target), "", ErrAmbiguousPath)
+		})
+	}
+
+	// Ignoring case picks the same route, so there is nothing to disagree about.
+	allowed := map[string]string{
+		"/orders/ABC": "orders", "/admin/Users.": "admin", "/desks/De%C5%BFk": "desks",
+		"/Unknown/File.TXT": "root", "/administrator": "root", "/orders/a%20": "orders",
+		"/orders/Specials": "orders",
+	}
+	for target, want := range allowed {
+		check(t, rt, request(t, "api.acme.test", target), want, nil)
+	}
+
+	// With no route for the exact path, a loose match is still refused.
+	check(t, rt, request(t, "api.globex.test", "/Orders"), "", ErrAmbiguousPath)
+	check(t, rt, request(t, "api.globex.test", "/Other"), "", ErrNoRoute)
+
+	// A configured prefix may itself use capitals.
+	mixed, err := New([]config.Route{{ID: "r", Host: "a.test", PathPrefix: "/Reports"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(t, mixed, request(t, "a.test", "/Reports/q1"), "r", nil)
+	check(t, mixed, request(t, "a.test", "/reports"), "", ErrAmbiguousPath)
+}
+
 func TestS01_ServerParsedRequest(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "http://api.acme.test/orders/%2e%2e/admin", nil)
 	check(t, newRouter(t), r, "", ErrAmbiguousPath)
@@ -199,6 +246,9 @@ func TestS01_New(t *testing.T) {
 		"no host":   {{PathPrefix: "/"}},
 		"no prefix": {{Host: "a.test"}},
 		"dots":      {{Host: "a.test", PathPrefix: "/a/.."}},
+		"case only": {{Host: "a.test", PathPrefix: "/admin"}, {Host: "a.test", PathPrefix: "/Admin"}},
+		"long s":    {{Host: "a.test", PathPrefix: "/s"}, {Host: "a.test", PathPrefix: "/\u017f"}},
+		"dot only":  {{Host: "a.test", PathPrefix: "/a"}, {Host: "a.test", PathPrefix: "/a."}},
 	}
 	for name, routes := range bad {
 		if _, err := New(routes); err == nil {
@@ -252,6 +302,9 @@ func FuzzMatch(f *testing.F) {
 		{"api.acme.test", "/a/..;/b", "/a/..%3b/b"},
 		{"api.acme.test", "/orders/1", "/orders%2f1"},
 		{"[", "%", "%zz"},
+		{"api.acme.test", "/%41dmin;x", ""},
+		{"api.acme.test", "/orders./Special%20", ""},
+		{"api.acme.test", "/de%C5%BF%E2%84%AAs", ""},
 	} {
 		f.Add(seed[0], seed[1], seed[2])
 	}
@@ -277,6 +330,7 @@ func FuzzMatch(f *testing.F) {
 			}
 			checkNoDotSegments(t, u.Path)
 			checkNoDotSegments(t, u.EscapedPath())
+			checkNoLooseMatch(t, route, u.Path)
 		}
 	})
 }
@@ -304,6 +358,42 @@ func checkNoDotSegments(t *testing.T, path string) {
 		for _, segment := range strings.FieldsFunc(path, func(c rune) bool { return c == '/' || c == '\\' }) {
 			if name, _, _ := strings.Cut(segment, ";"); name == "." || name == ".." {
 				t.Fatalf("matched a path with a dot segment: %q", path)
+			}
+		}
+		next, err := url.PathUnescape(path)
+		if err != nil || next == path {
+			return
+		}
+		path = next
+	}
+}
+
+// checkNoLooseMatch fails if any way of reading path, ignoring case and
+// trailing dots and spaces, lands on a more specific route than the one chosen.
+// It compares with strings.EqualFold, not with the router's own folding.
+func checkNoLooseMatch(t *testing.T, chosen *config.Route, path string) {
+	t.Helper()
+	split := func(p string) []string {
+		return strings.Split(strings.TrimSuffix(p, "/"), "/")
+	}
+	for {
+		segments := split(path)
+		stripped := split(path)
+		for i := range stripped {
+			stripped[i], _, _ = strings.Cut(stripped[i], ";")
+		}
+		for _, reading := range [][]string{segments, stripped} {
+			for _, other := range testRoutes() {
+				prefix := split(other.PathPrefix)
+				if other.Host != chosen.Host || len(prefix) <= len(split(chosen.PathPrefix)) || len(prefix) > len(reading) {
+					continue
+				}
+				same := slices.EqualFunc(prefix, reading[:len(prefix)], func(a, b string) bool {
+					return strings.EqualFold(a, strings.TrimRight(b, ". "))
+				})
+				if same {
+					t.Fatalf("path %q was given route %q but can be read as %q", path, chosen.ID, other.ID)
+				}
 			}
 		}
 		next, err := url.PathUnescape(path)

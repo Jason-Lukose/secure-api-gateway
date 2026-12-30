@@ -29,11 +29,24 @@ func readings(path string) (all []string, ok bool) {
 	return nil, false
 }
 
+// loosely rewrites path the way a lenient backend may compare it: some ignore
+// letter case, and Windows drops trailing dots and spaces from each segment.
+// Upper then lower also folds letters with an ASCII twin, such as the Kelvin
+// sign and the long s.
+func loosely(path string) string {
+	segments := strings.Split(path, "/")
+	for i := range segments {
+		segments[i] = strings.TrimRight(segments[i], ". ")
+	}
+	return strings.ToLower(strings.ToUpper(strings.Join(segments, "/")))
+}
+
 // safePath rejects anything that servers are known to interpret differently.
 //
 // ";" parameters are allowed on ordinary segments, but not on a segment that is
 // empty, "." or ".." without them: a server that strips parameters would turn
-// "/a/..;x/b" into "/a/../b".
+// "/a/..;x/b" into "/a/../b". The same goes for dots followed by a space,
+// which a server that trims spaces would read as "." or "..".
 func safePath(path string) bool {
 	// Invalid UTF-8 includes overlong forms of "." and "/".
 	if !strings.HasPrefix(path, "/") || !utf8.ValidString(path) {
@@ -50,7 +63,8 @@ func safePath(path string) bool {
 	for i, segment := range segments {
 		name, _, _ := strings.Cut(segment, ";")
 		trailingSlash := segment == "" && i == len(segments)-1
-		if name == "." || name == ".." || (name == "" && !trailingSlash) {
+		spacedDots := strings.Contains(name, " ") && strings.Trim(name, ". ") == ""
+		if name == "." || name == ".." || spacedDots || (name == "" && !trailingSlash) {
 			return false
 		}
 	}
