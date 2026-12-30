@@ -91,13 +91,13 @@ func run(gateways []string, perMinute int, r *result) {
 }
 
 func send(client *http.Client, url string) int {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil) //nolint:gosec // our own script chooses the URL
 	if err != nil {
 		return 0
 	}
 	req.Host = "api.bench.test"
 	req.Header.Set("X-API-Key", os.Getenv("KEY"))
-	res, err := client.Do(req) //nolint:gosec // the URLs come from our own script
+	res, err := client.Do(req) //nolint:gosec // our own script chooses the URL
 	if err != nil {
 		return 0
 	}
