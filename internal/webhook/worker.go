@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -172,7 +173,7 @@ func (w *Worker) handle(ctx context.Context, j Job) {
 		level = slog.LevelError // the operator has to fix this one
 	}
 	attrs := []slog.Attr{
-		slog.String("outcome", string(outcome)), slog.Int("status", status), slog.Duration("duration", r.Duration),
+		slog.String("outcome", cmp.Or(string(outcome), "success")), slog.Int("status", status), slog.Duration("duration", r.Duration),
 	}
 	if reason != "" {
 		attrs = append(attrs, slog.String("reason", reason))

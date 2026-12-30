@@ -148,11 +148,11 @@ func TestAttack_WebhookToInternalAddresses(t *testing.T) {
 			t.Fatalf("%s: %d %v", url, status, e)
 		}
 		id := e["id"].(string)
+		defer jsonCall(t, "DELETE", acme, "/webhook-endpoints/"+id, key, "") // also after a failure
 		event := publish(t, `{}`)
 		if r := firstResult(finished(t, key, event, id)); r != "address_not_allowed" {
 			t.Errorf("%s: %v", url, r)
 		}
-		jsonCall(t, "DELETE", acme, "/webhook-endpoints/"+id, key, "")
 	}
 
 	// A public-looking endpoint that redirects inside. The second server must see nothing.

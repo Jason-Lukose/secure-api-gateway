@@ -58,7 +58,10 @@ paths:
     post:
       operationId: createEndpoint
       summary: Add an endpoint
-      description: The response holds the signing secret. It is shown only this once. A client can have 10 endpoints.
+      description: |
+        The response holds the signing secret. It is shown only this once. A client can have 10 endpoints.
+        The address is checked when we connect, not here: an endpoint that leads to a
+        private address is created, and its deliveries fail with `address_not_allowed`.
       requestBody:
         required: true
         content:
@@ -170,7 +173,8 @@ paths:
       summary: Send a finished delivery again
       description: |
         Sends the same event ID and body with a new timestamp and signature, and
-        starts a new series of retries. Gives 409 `delivery_pending` while the
+        starts a new series of 8 attempts. Attempt numbers and `attempt_count` continue.
+        Gives 409 `delivery_pending` while the
         delivery is still being tried, and 409 `endpoint_disabled` if the endpoint is off.
       responses:
         "202":
@@ -187,9 +191,10 @@ webhooks:
         the secret after `whsec_`, decoded from base64. Refuse timestamps more than
         five minutes from now.
 
-        Answer with any 2xx within 10 seconds. Everything else is retried up to 8
-        times over about 15 hours. `410` turns the endpoint off. The same event can
-        arrive more than once, so remember each `webhook-id`.
+        Answer with any 2xx within 10 seconds. We make 8 attempts in all, with
+        waits of about 5 s, 30 s, 2 min, 10 min, 1 h, 4 h, and 10 h between them. `410`
+        turns the endpoint off. The same event can arrive more than once: save it with
+        its `webhook-id` before you answer, and skip an ID you have already saved.
       parameters:
         - { name: webhook-id, in: header, required: true, description: The event ID, schema: { type: string } }
         - { name: webhook-timestamp, in: header, required: true, description: Unix time in seconds, schema: { type: string } }

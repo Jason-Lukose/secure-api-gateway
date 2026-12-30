@@ -2,7 +2,7 @@
 
 From nothing to one API call and one verified webhook in under ten minutes, on your own machine.
 
-You need [Go 1.27](https://go.dev/dl/), [Docker](https://docs.docker.com/get-started/get-docker/) running, and Python 3.12 or newer. Nothing here costs money or leaves your machine.
+You need [Go 1.27](https://go.dev/dl/), [Docker](https://docs.docker.com/get-started/get-docker/) running, and Python 3.12 or newer. (For TypeScript, do steps 1 and 2, then see the [sample partner app](../examples/partner-orders/README.md). It needs Node 22 or newer.) Nothing here costs money or leaves your machine.
 
 You will play both sides: **Acme**, a company that has an API, and **a partner** that uses it.
 
@@ -25,6 +25,8 @@ In a second terminal, in the same folder:
 source tmp/partner.env
 curl -i -H "Host: $GATEWAY_HOST" -H "X-API-Key: $PARTNER_KEY" "$GATEWAY_URL/orders/echo"
 ```
+
+`tmp/partner.env` sets four values: the gateway's address (`GATEWAY_URL`), the company's host name (`GATEWAY_HOST`), and an API key for each side (`PARTNER_KEY`, `COMPANY_KEY`).
 
 You get `200` and an `X-Request-Id`. Leave out the key and you get `401`.
 
@@ -83,6 +85,8 @@ PYTHONPATH=sdk/python/src python3 tmp/quickstart.py
 
 You should see `verified: order.shipped {'order': 'o-1'}`.
 
+`partner-1` is the partner's client ID. The company chose it when it added the partner; the demo did that for you.
+
 ## 4. Stop
 
 Press Ctrl-C in the first terminal, then run `make down`. Your data is kept for next time.
@@ -94,10 +98,13 @@ Press Ctrl-C in the first terminal, then run `make down`. Your data is kept for 
 
 ## Before you go live
 
-- Use a public `https` address on port 443 or 8443. The gateway refuses plain `http` and private addresses; this demo allows them for your own machine only.
-- Answer within 10 seconds with any 2xx status, and do slow work afterwards.
-- The same event can arrive twice, and events can arrive out of order. Remember each `event.id` and skip repeats.
-- We try 8 times over about 15 hours. After that, use replay. Redirects count as failures.
+- Use a public `https` address on port 443 or 8443. The gateway refuses other addresses when you add them. It checks for private addresses each time it connects, and those deliveries fail with `address_not_allowed`. This demo also allows plain `http`, any port, and your own machine.
+- Create your endpoint once and keep its secret in a secret store. Load it when your app starts. You can have 10 endpoints: list and delete old ones with the SDK.
+- Save each event with its `event.id` in your database, then answer with any 2xx status within 10 seconds, and do slow work afterwards. If that work fails, retry it yourself: once you answer 2xx, we consider the event delivered.
+- The same event can arrive twice, and events can arrive out of order. Skip an `event.id` you have already saved.
+- We make 8 attempts over about 15 hours, the first retry after about 5 seconds. After that, use replay.
+- To change your secret: rotate it, give your app both secrets, and drop the old one when it expires.
+- Redirects count as failures.
 - `410` turns your endpoint off at once, and so do 20 failures in a row over at least 24 hours. Fix the problem, then enable it again.
 
 ## If something goes wrong
@@ -107,4 +114,4 @@ Press Ctrl-C in the first terminal, then run `make down`. Your data is kept for 
 | `port 8080 is already in use` | Stop the other program, or run `make down` |
 | `Is Postgres up?` | Start Docker, then `make up` |
 | `401` | Keys last one hour. Restart `make access`, then `source tmp/partner.env` again |
-| No webhook | Look in `tmp/worker.log` |
+| No webhook | Look in `tmp/worker.log`; `outcome` says what happened |
