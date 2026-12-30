@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -72,15 +72,19 @@ fuzz: ## Fuzz the router for 30 seconds
 quickstart: ## Run the code in docs/QUICKSTART.md (needs make up)
 	./scripts/local.sh quickstart
 
+partner-demo: ## Run the sample partner app (needs make up and make sdk-typescript)
+	./scripts/local.sh partner-demo
+
 sdk-typescript: ## Build and test the TypeScript SDK (needs Node 22 or newer)
 	cd sdk/typescript && npm ci --no-audit --no-fund && npm test
 
 sdk-python: ## Test and check the Python SDK (needs uv)
 	$(MAKE) -C sdk/python check
 
-stack: ## Run the smoke checks, the quick start, then the attack tests
+stack: sdk-typescript ## Run the smoke checks, both guides, then the attack tests
 	./scripts/local.sh smoke
 	./scripts/local.sh quickstart
+	./scripts/local.sh partner-demo
 	./scripts/local.sh attack
 
 acceptance: up ## Run every check except the benchmarks

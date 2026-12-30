@@ -5,6 +5,7 @@
 #   local.sh smoke    check the main behaviours of both, then stop
 #   local.sh down     stop programs that an interrupted run left behind
 #   local.sh quickstart   run the code in docs/QUICKSTART.md against the second
+#   local.sh partner-demo run the sample partner app against the second
 #   local.sh attack   run the attack tests against the second
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -184,8 +185,12 @@ quickstart)
   start_access
   source tmp/partner.env
   ./scripts/check-quickstart.sh ;;
+partner-demo)
+  start_access
+  source tmp/partner.env
+  (cd examples/partner-orders && npm ci --no-audit --no-fund --silent && npm run --silent demo) ;;
 attack)
   start_access
   ATTACK_TARGET=127.0.0.1:8080 go test -count=1 -tags attack ./internal/attack ${ATTACK_FLAGS:-} ;;
-*) echo "usage: $0 run|access|smoke|quickstart|attack" >&2; exit 2 ;;
+*) echo "usage: $0 run|access|smoke|quickstart|partner-demo|attack" >&2; exit 2 ;;
 esac
