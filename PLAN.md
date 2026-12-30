@@ -74,7 +74,7 @@ Run `make acceptance`, show the real output, quiz Jason on the design choices ab
 
 ## Milestone 2: Access
 
-Status: approved on 2026-12-29. Tasks 2.0 to 2.11 are built on branch `access`. **Task 2.12 is not finished:** the independent review, its fixes, and the final `make acceptance` are still to do.
+Status: approved on 2026-12-29. All tasks are built and reviewed on branch `access` (pull request 4). Not merged: the quiz and Jason's approval come first.
 
 Changes from the plan: `pgx` is 5.12.0, because `goose` needs it. `jwkset` is used directly instead of `keyfunc` (ADR 9).
 

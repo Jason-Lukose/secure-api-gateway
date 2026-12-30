@@ -66,14 +66,16 @@ Everything ran on one laptop (Apple M5 Pro, 15 cores) with no real network and n
 
 Added latency at 1,000 requests/sec, median of three 10-second runs, no failures:
 
-| Route | p50 | p95 | p99 |
-|---|---|---|---|
-| Public | 0.120 ms | 0.198 ms | 0.262 ms |
-| API key, scope, and shared limit | 0.475 ms | 0.647 ms | 0.795 ms |
+| Route | Measured | p50 | p95 | p99 |
+|---|---|---|---|---|
+| Public | [before review fixes](docs/results/2026-12-29-access-34eae8a/README.md) | 0.120 ms | 0.198 ms | 0.262 ms |
+| Public | [current code, busy machine](docs/results/2026-12-30-access-73e2305/README.md) | 0.143 ms | 0.180 ms | 0.198 ms |
+| API key, scope, and shared limit | before review fixes | 0.475 ms | 0.647 ms | 0.795 ms |
+| API key, scope, and shared limit | current code, busy machine | 0.616 ms | 0.831 ms | 1.145 ms |
 
-[Raw output](docs/results/2026-12-29-access-34eae8a/README.md)
+A side-by-side run found no consistent difference between the two versions.
 
-One client spread its calls over three gateways for 30 seconds. At limits of 1,500, 3,000, and 6,000 per minute, the number allowed was within 0.07% of the limit. [Raw output](docs/results/2026-12-29-limits-54a8bec/README.md)
+One client spread its calls over three gateways for 30 seconds. At limits of 1,500, 3,000, and 6,000 per minute, the number allowed matched the limit exactly in the latest run and was within 0.07% in the one before. [Latest](docs/results/2026-12-30-limits-73e2305/README.md), [earlier](docs/results/2026-12-29-limits-54a8bec/README.md)
 
 ## Known limitations
 

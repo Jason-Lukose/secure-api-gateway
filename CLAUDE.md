@@ -5,14 +5,16 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 2 (Access) - built on branch `access`, not reviewed, not pushed. Milestone 1 is merged.
+Milestone: 2 (Access) - built and reviewed on branch `access`, pull request 4, not merged. Milestone 1 is merged.
 Done: routing, limits, streaming proxy, budgeted retries, request IDs, CI, baseline benchmark, adversarial review.
 Also done on `access`: sign-in, tenant isolation, shared rate limits, address guard, route reload, attack tests, benchmarks.
-Next: finish task 2.12 (independent review, fixes, `make acceptance`), open the pull request, quiz Jason, ask before merging.
+Next: quiz Jason on Milestone 2, ask before merging pull request 4, then plan Milestone 3.
+Review findings and fixes: `docs/results/2026-12-30-access-review.md`.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
 - Limits by address are wrong behind a load balancer (T-49). No connection cap per address (T-19).
+- API keys stop working about 10 seconds into a Postgres outage (ADR 10).
 - G-16 demo GIF and G-17 video are not made.
 
 ## Commands
@@ -27,7 +29,7 @@ Known issues:
 - Tear down: `make down` stops leftover local processes. Cloud teardown arrives in Milestone 4.
 
 ## Architecture
-Request flow: listener limits -> request ID, log, trace -> route match (host chooses tenant) -> sign-in -> scopes -> rate limit -> body limit -> proxy with retry -> backend.
+Request flow: listener limits -> request ID, log, trace -> route match (host chooses tenant) -> sign-in -> rate limit -> scopes -> body limit -> proxy with retry -> backend.
 
 - `cmd/gateway`: starts the server, handles shutdown
 - `cmd/samplebackend`: test backend that can be slow, fail, or stream
@@ -103,5 +105,6 @@ Also decided: public GitHub repository, $0 cloud budget.
 | Metric | Value | Date | Raw output |
 |---|---|---|---|
 | Added latency at p95, 1,000 requests/sec, one laptop, no TLS | 0.209 ms | 2026-12-29 | [baseline](docs/results/2026-12-29-baseline-2a90c34/README.md) |
-| Same, with API key, scope, and Redis limit | 0.647 ms | 2026-12-29 | [access](docs/results/2026-12-29-access-34eae8a/README.md) |
-| Limit error across three instances, 30 s | at most 0.07% | 2026-12-29 | [limits](docs/results/2026-12-29-limits-54a8bec/README.md) |
+| Same, with API key, scope, and Redis limit, before review fixes | 0.647 ms | 2026-12-29 | [access](docs/results/2026-12-29-access-34eae8a/README.md) |
+| Same, current code, busy machine (repeat when quiet) | 0.831 ms | 2026-12-30 | [access](docs/results/2026-12-30-access-73e2305/README.md) |
+| Limit error across three instances, 30 s | 0.00% (0.07% at most the day before) | 2026-12-30 | [limits](docs/results/2026-12-30-limits-73e2305/README.md) |
