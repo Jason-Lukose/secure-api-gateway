@@ -90,8 +90,8 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
 | T-19 | D | Too many open connections | Cap on total connections | `TestS02_ConnectionCap` | built |
-| T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis | `TestS14_LimitHoldsAcrossInstances` | planned |
-| T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | planned |
+| T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis | `TestS14_LimitHoldsAcrossInstances` | built |
+| T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | built |
 | T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
 | T-23 | I | Keys or tokens in logs or traces | Log a fixed list of fields; record only the client ID and key prefix | `TestS29_SecretsNeverLoggedOrTraced` | built |
 | T-24 | I | Credentials read in transit | TLS in front of the gateway (Cloud Run). Until then, loopback or a private container network only | Manual check in M4 | later: M4 |
@@ -129,7 +129,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-41 | T | Two tenants claim the same host | Unique host in the database as well as in the loader | `TestS13_HostBelongsToOneTenant` | built |
 | T-42 | I | Stolen database reveals API keys | Store only SHA-256 of a 256-bit random key | `TestS10_OnlyHashIsStored` | built |
 | T-43 | T | SQL injection | Parameters only, through generated queries | `gosec` in CI, and code review | planned |
-| T-44 | T | Client names collide in Redis and share or dodge a limit | Keys built from fixed-length internal IDs, never caller text | `TestS14_CountersCannotCollide` | planned |
+| T-44 | T | Client names collide in Redis and share or dodge a limit | Keys built from fixed-length internal IDs, never caller text | `TestS14_CountersCannotCollide` | built |
 
 ### B5: administration
 

@@ -85,6 +85,17 @@ func (p *problems) limits(l fileLimits) Limits {
 	}
 }
 
+// maxRateLimit keeps the rate limiter's arithmetic exact inside Redis.
+const maxRateLimit = 100_000_000
+
+func (p *problems) limit(field string, value *string, def int64) int {
+	n := p.number(field, value, def, 31)
+	if n > maxRateLimit {
+		p.add("%s: must be at most %d", field, maxRateLimit)
+	}
+	return int(n)
+}
+
 // DefaultLimits returns the listener limits used when none are configured.
 func DefaultLimits() Limits {
 	var p problems
@@ -150,8 +161,8 @@ func (p *problems) route(name string, fr fileRoute) Route {
 		Policy:     Policy(fr.Policy),
 		Scopes:     fr.Scopes,
 		RateLimit: RateLimit{
-			PerMinute: int(p.number(name+"rate_limit.per_minute", fr.RateLimit.PerMinute, 600, 31)),
-			Burst:     int(p.number(name+"rate_limit.burst", fr.RateLimit.Burst, 60, 31)),
+			PerMinute: p.limit(name+"rate_limit.per_minute", fr.RateLimit.PerMinute, 600),
+			Burst:     p.limit(name+"rate_limit.burst", fr.RateLimit.Burst, 60),
 		},
 		RedisDown:    redisDown,
 		Backend:      p.backend(name+"backend", fr.Backend),
