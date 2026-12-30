@@ -141,7 +141,7 @@ func TestS20_BackendCannotReachPrivateAddresses(t *testing.T) {
 
 func TestS20_DialerRefusesOtherNetworks(t *testing.T) {
 	// Even with everything allowed, only TCP may be used.
-	g := New([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	g := New([]Allowed{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}})
 	for _, network := range []string{"udp", "udp4", "unix"} {
 		conn, err := g.Dialer(time.Second).DialContext(t.Context(), network, "127.0.0.1:9")
 		if conn != nil {
@@ -173,7 +173,7 @@ func TestS20_DNSRebindingBlocked(t *testing.T) {
 
 		// A check made ahead of time, as when a URL is saved, sees a public address.
 		first, err := r.LookupNetIP(t.Context(), "ip4", "rebind.test.")
-		if err != nil || len(first) != 1 || !g.permitted(first[0]) {
+		if err != nil || len(first) != 1 || !g.permitted(first[0], 443) {
 			t.Fatalf("first lookup: %v, %v; want one permitted address", first, err)
 		}
 
@@ -274,14 +274,14 @@ func TestS20_AllowListReachesOnlyListedPrefixes(t *testing.T) {
 		t.Errorf("mapped form of allowed address: %v", err)
 	}
 	for _, s := range []string{"127.0.0.0", "127.0.0.2", "10.0.0.1", "::1", "169.254.169.254"} {
-		if g.permitted(netip.MustParseAddr(s)) {
+		if g.permitted(netip.MustParseAddr(s), 443) {
 			t.Errorf("%s is permitted but was not listed", s)
 		}
 	}
 
 	// The caller changing its slice afterwards must not widen the Guard.
-	allow[0] = netip.MustParsePrefix("10.0.0.0/8")
-	if g.permitted(netip.MustParseAddr("10.0.0.1")) {
+	allow[0].Prefix = netip.MustParsePrefix("10.0.0.0/8")
+	if g.permitted(netip.MustParseAddr("10.0.0.1"), 443) {
 		t.Error("guard shares the caller's slice")
 	}
 }

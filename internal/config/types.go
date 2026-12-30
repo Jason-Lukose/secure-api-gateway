@@ -31,7 +31,7 @@ const (
 
 // Snapshot is one validated configuration. Treat it as read-only after Load.
 type Snapshot struct {
-	Listen  string // host:port; loopback only until TLS sits in front (Milestone 4)
+	Listen  string // host:port; loopback only, except on Cloud Run
 	Limits  Limits
 	Tenants map[string]Tenant // by ID; holds every tenant that owns a route
 	Routes  []Route
@@ -66,6 +66,7 @@ type Limits struct {
 	MaxHeaderBytes    int
 	MaxHeaderCount    int
 	MaxConnections    int // open client connections per gateway instance
+	MaxPerAddress     int // of those, how many one address may hold; 0 for no limit
 }
 
 // Route sends requests for Host and PathPrefix to Backend.

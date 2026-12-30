@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/netguard"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/secretsfile"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/webhook"
 )
 
@@ -23,6 +24,9 @@ func main() {
 }
 
 func run() error {
+	if err := secretsfile.Load(); err != nil {
+		return err
+	}
 	var level slog.Level
 	if v := os.Getenv("LOG_LEVEL"); v != "" {
 		if err := level.UnmarshalText([]byte(v)); err != nil {

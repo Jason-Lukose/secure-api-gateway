@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/console"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/testenv"
 )
@@ -33,7 +35,7 @@ func TestS02_RunningGatewayReloadsRoutesAndCapsConnections(t *testing.T) {
 	if err := store.Migrate(ctx, testenv.Postgres(t, "owner")); err != nil {
 		t.Fatal(err)
 	}
-	admin, err := store.OpenAdmin(ctx, testenv.Postgres(t, "admin"))
+	admin, err := store.OpenAdmin(ctx, testenv.Postgres(t, "admin"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,14 +56,16 @@ func TestS02_RunningGatewayReloadsRoutesAndCapsConnections(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	stop := sync.OnceFunc(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("shutdown: %v", err)
 		}
-	}()
+	})
+	defer stop()
 
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	served := int64(0)
 	get := func() int {
 		req, _ := http.NewRequest("GET", "http://"+addr+"/x", nil)
 		req.Host = tenant + ".test"
@@ -70,6 +74,9 @@ func TestS02_RunningGatewayReloadsRoutesAndCapsConnections(t *testing.T) {
 			return 0
 		}
 		_ = res.Body.Close()
+		if res.StatusCode == 200 {
+			served++
+		}
 		return res.StatusCode
 	}
 	waitFor := func(want int, limit time.Duration) {
@@ -110,4 +117,18 @@ func TestS02_RunningGatewayReloadsRoutesAndCapsConnections(t *testing.T) {
 	}
 	_ = held[0].Close()
 	waitFor(200, 3*time.Second)
+
+	// Stopping saves every request that reached the route (S-30). The caller who gave
+	// up waiting for a connection counts as refused, never as an error.
+	stop()
+	con, err := store.OpenConsole(ctx, testenv.Postgres(t, "console"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer con.Close()
+	now := time.Now().Truncate(time.Minute)
+	points, err := con.Traffic(ctx, tenant, tenant, console.Range{From: now.Add(-5 * time.Minute), To: now.Add(time.Minute), Step: 6 * time.Minute})
+	if err != nil || len(points) != 1 || points[0].Requests-points[0].Refused != served || points[0].Errors != 0 {
+		t.Errorf("saved %+v, %v; want %d requests", points, err, served)
+	}
 }

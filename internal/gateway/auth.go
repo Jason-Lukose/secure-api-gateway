@@ -3,9 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +14,7 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/proxy"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
 // KeyChecker checks an API key. It also returns the key's public ID for the log.
@@ -71,7 +70,7 @@ func (a *authenticator) authenticate(w http.ResponseWriter, r *http.Request, ten
 		apierr.Write(w, http.StatusUnauthorized, apierr.CodeNoCredential, "This route needs an API key or an access token.")
 		return c, false
 	}
-	addr := address(r)
+	addr := server.CallerGroup(r.RemoteAddr)
 	ctx := r.Context()
 	blocked := a.blockedFor(addr)
 	if blocked > 0 {
@@ -95,15 +94,15 @@ func (a *authenticator) authenticate(w http.ResponseWriter, r *http.Request, ten
 		return c, true
 	case blocked > 0:
 		observe.SetReason(r.Context(), "too many failed attempts")
-		tooMany(w, blocked)
+		tooMany(w, r, blocked)
 		return identity.Client{}, false
 	case errors.Is(err, identity.ErrUnavailable):
 		observe.SetReason(r.Context(), err.Error())
 		k := ratelimit.Key{Tenant: tenant.ID, Route: "unchecked", Subject: addr}
 		if d, limitErr := a.limiter.Allow(r.Context(), k, uncheckedLimit, config.RedisDownLocal, false); limitErr == nil && !d.Allowed {
-			tooMany(w, d.RetryAfter)
+			tooMany(w, r, d.RetryAfter)
 		} else {
-			unavailable(w)
+			unavailable(w, r)
 		}
 		return identity.Client{}, false
 	case err == nil:
@@ -127,11 +126,11 @@ func (a *authenticator) withinLimit(w http.ResponseWriter, r *http.Request, rout
 	switch {
 	case err != nil:
 		observe.SetReason(r.Context(), err.Error())
-		unavailable(w)
+		unavailable(w, r)
 		return false
 	case !d.Allowed:
 		observe.SetReason(r.Context(), "rate limit")
-		tooMany(w, d.RetryAfter)
+		tooMany(w, r, d.RetryAfter)
 		return false
 	}
 	return true
@@ -176,26 +175,6 @@ func (a *authenticator) block(addr string, wait time.Duration) {
 	a.blocked[addr] = time.Now().Add(wait)
 }
 
-// address returns the caller's network address for limits. One IPv6 user usually
-// controls a whole /64, so those count as one.
-func address(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	ip = ip.Unmap().WithZone("")
-	if ip.Is6() {
-		if p, err := ip.Prefix(64); err == nil {
-			return p.String()
-		}
-	}
-	return ip.String()
-}
-
 // challenge sets WWW-Authenticate, which a 401 must have (RFC 9110). The error
 // attribute is only for callers that sent a token (RFC 6750).
 func challenge(w http.ResponseWriter, r *http.Request, code string) {
@@ -206,12 +185,17 @@ func challenge(w http.ResponseWriter, r *http.Request, code string) {
 	w.Header().Set("WWW-Authenticate", v)
 }
 
-func tooMany(w http.ResponseWriter, wait time.Duration) {
+func tooMany(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+	observe.SetLimited(r.Context())
 	w.Header().Set("Retry-After", ratelimit.RetryAfterHeader(wait))
 	apierr.Write(w, http.StatusTooManyRequests, apierr.CodeRateLimited, "Too many requests. Wait for the time in Retry-After.")
 }
 
-func unavailable(w http.ResponseWriter) {
+func unavailable(w http.ResponseWriter, r *http.Request) {
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		w.WriteHeader(proxy.StatusClientClosed) // nobody is waiting, and nothing of ours failed
+		return
+	}
 	w.Header().Set("Retry-After", "1")
 	apierr.Write(w, http.StatusServiceUnavailable, apierr.CodeUnavailable, "The gateway cannot check this request right now.")
 }

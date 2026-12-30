@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -82,6 +83,7 @@ func (p *problems) limits(l fileLimits) Limits {
 		MaxHeaderBytes:    int(p.number("limits.max_header_bytes", l.MaxHeaderBytes, 16384, strconv.IntSize)),
 		MaxHeaderCount:    int(p.number("limits.max_header_count", l.MaxHeaderCount, 100, strconv.IntSize)),
 		MaxConnections:    int(p.number("limits.max_connections", l.MaxConnections, 10000, 31)),
+		MaxPerAddress:     int(p.number("limits.max_connections_per_address", l.MaxPerAddress, 256, 31)),
 	}
 }
 
@@ -107,6 +109,19 @@ func CheckListen(addr string) error {
 	var p problems
 	p.checkListen(addr)
 	return errors.Join(p...)
+}
+
+// CheckAnyListen accepts any host:port. It is for a gateway behind Cloud Run,
+// which adds TLS and is the only one that can reach the port.
+func CheckAnyListen(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%q must be host:port, such as \":8080\"", addr)
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("%q has an invalid port", addr)
+	}
+	return nil
 }
 
 func (p *problems) route(name string, fr fileRoute) Route {
@@ -166,6 +181,7 @@ func (p *problems) route(name string, fr fileRoute) Route {
 		},
 		RedisDown:    redisDown,
 		Backend:      p.backend(name+"backend", fr.Backend),
+		HealthPath:   p.healthPath(name+"health_path", fr.HealthPath),
 		MaxBodyBytes: p.number(name+"max_body_bytes", fr.MaxBodyBytes, defaultMaxBodyBytes, 64),
 		Timeouts:     timeouts,
 	}
@@ -209,23 +225,49 @@ func (p *problems) pathPrefix(field, prefix string) string {
 		p.add("%s: %q %s", field, prefix, reason)
 		return ""
 	}
-	switch {
-	case !strings.HasPrefix(prefix, "/"):
-		return reject(`must start with "/"`)
-	case strings.ContainsFunc(prefix, func(r rune) bool { return r <= ' ' || r > '~' }):
-		return reject("must contain only printable ASCII without spaces")
-	case strings.ContainsAny(prefix, `%\?#`):
-		return reject("must not contain percent-encoding, backslash, query or fragment")
-	case strings.Contains(prefix, "//"):
-		return reject(`must not contain "//"`)
-	case strings.Contains(prefix, ".."), strings.Contains(prefix+"/", "/./"):
-		return reject(`must not contain ".." or a "." segment`)
+	switch reason := unclearPath(prefix); {
+	case reason != "":
+		return reject(reason)
 	case Reserved(prefix):
 		return reject("is reserved for the gateway")
 	case prefix == "/":
 		return prefix
 	}
 	return strings.TrimSuffix(prefix, "/")
+}
+
+// unclearPath says why programs could read path differently, or returns "".
+func unclearPath(path string) string {
+	switch {
+	case !strings.HasPrefix(path, "/"):
+		return `must start with "/"`
+	case strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r > '~' }):
+		return "must contain only printable ASCII without spaces"
+	case strings.ContainsAny(path, `%\?#`):
+		return "must not contain percent-encoding, backslash, query or fragment"
+	case strings.Contains(path, "//"):
+		return `must not contain "//"`
+	case strings.Contains(path, ".."), strings.Contains(path+"/", "/./"):
+		return `must not contain ".." or a "." segment`
+	}
+	return ""
+}
+
+const maxHealthPath = 200
+
+func (p *problems) healthPath(field, path string) string {
+	if path == "" {
+		return ""
+	}
+	reason := unclearPath(path)
+	if len(path) > maxHealthPath {
+		reason = fmt.Sprintf("must be at most %d characters", maxHealthPath)
+	}
+	if reason != "" {
+		p.add("%s: %q %s", field, path, reason)
+		return ""
+	}
+	return path
 }
 
 // backend parses the backend URL. Its messages never quote the value or the

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/secretsfile"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
@@ -33,6 +34,9 @@ func main() {
 }
 
 func run() error {
+	if err := secretsfile.Load(); err != nil {
+		return err
+	}
 	path := flag.String("config", envOr("GATEWAY_CONFIG", "config/routes.yaml"), "route file, used when DATABASE_URL is not set")
 	flag.Parse()
 
@@ -56,6 +60,12 @@ func run() error {
 		return err
 	}
 	src.deps.Tracer = tp
+	// Stopped after the last request and before the database is closed.
+	rec, stopCounting := src.count(log)
+	defer stopCounting()
+	if rec != nil {
+		src.deps.Done = func(d observe.Done) { rec.Record(d.Tenant, d.Route, d.Status, d.Limited, d.Duration) }
+	}
 	gw, err := gateway.New(src.snap, src.deps)
 	if err != nil {
 		return err
@@ -70,7 +80,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ln = server.LimitListener(ln, src.snap.Limits.MaxConnections)
+	ln = server.LimitListener(ln, src.snap.Limits.MaxConnections, src.snap.Limits.MaxPerAddress, log)
 	log.Info("gateway listening", "addr", ln.Addr().String(), "routes", len(src.snap.Routes), "database", src.load != nil)
 
 	return errors.Join(serve(ctx, stop, srv, ln, shutdownGrace, log), flushTraces(flush))

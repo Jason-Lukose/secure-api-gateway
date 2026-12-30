@@ -23,7 +23,7 @@ func TestS29_RequestCutOffByShutdownIsLogged(t *testing.T) {
 	h := observe.Middleware(log, noop.NewTracerProvider(), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-r.Context().Done()
-	}))
+	}), nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

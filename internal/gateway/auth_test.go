@@ -19,6 +19,7 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
 // fakeTokens accepts one token per tenant: "<tenant>-token".
@@ -339,12 +340,12 @@ func TestReload_SwitchesRoutesAndKeepsOldOnesOnError(t *testing.T) {
 	wantStatus(t, f.do("GET", "http://api.acme.test/moved"), 200, "")
 }
 
-func TestAddress(t *testing.T) {
+func TestCallerGroup(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.0.2.1:80": "192.0.2.1", "[::ffff:192.0.2.1]:80": "192.0.2.1",
 		"[2001:db8:1:2:3::4]:80": "2001:db8:1:2::/64", "[fe80::1%en0]:80": "fe80::/64",
 	} {
-		if got := address(&http.Request{RemoteAddr: in}); got != want {
+		if got := server.CallerGroup(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}

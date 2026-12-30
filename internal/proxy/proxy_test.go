@@ -22,12 +22,18 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
 )
 
-func testRoute(t *testing.T, backend string) config.Route {
+func mustURL(t *testing.T, raw string) *url.URL {
 	t.Helper()
-	u, err := url.Parse(backend)
+	u, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return u
+}
+
+func testRoute(t *testing.T, backend string) config.Route {
+	t.Helper()
+	u := mustURL(t, backend)
 	return config.Route{
 		ID: "r1", Tenant: "acme", Host: "api.acme.test", PathPrefix: "/", Policy: config.PolicyPublic, Backend: u,
 		Timeouts: config.Timeouts{Connect: time.Second, FirstByte: 5 * time.Second, ResponseIdle: 5 * time.Second, Total: 30 * time.Second},
@@ -38,11 +44,11 @@ func testRoute(t *testing.T, backend string) config.Route {
 func startGateway(t *testing.T, route config.Route) (*httptest.Server, *Proxy) {
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
-	p, err := New([]config.Route{route}, plainDialer, log)
+	p, err := New([]config.Route{route}, Options{Dialer: plainDialer, Log: log}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := httptest.NewServer(observe.Middleware(log, noop.NewTracerProvider(), p.Handler(&route)))
+	gw := httptest.NewServer(observe.Middleware(log, noop.NewTracerProvider(), p.Handler(&route), nil))
 	t.Cleanup(func() { gw.Close(); p.Close() })
 	return gw, p
 }
@@ -350,7 +356,8 @@ func TestS05_BudgetLimitsExtraLoadOnFailingBackend(t *testing.T) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	gw, _ := startGateway(t, testRoute(t, backend.URL))
+	gw, p := startGateway(t, testRoute(t, backend.URL))
+	p.breakers[target{tenant: "acme", backend: backendKey(mustURL(t, backend.URL))}].minRequests = 1 << 30 // measure the budget alone
 	const requests, workers = 500, 10
 	var wg sync.WaitGroup
 	for range workers {
@@ -557,7 +564,7 @@ func TestS02_ClientThatStopsReadingIsDisconnected(t *testing.T) {
 	route := testRoute(t, backend.URL)
 	route.Timeouts.Total = 200 * time.Millisecond
 	log := slog.New(slog.DiscardHandler)
-	p, err := New([]config.Route{route}, plainDialer, log)
+	p, err := New([]config.Route{route}, Options{Dialer: plainDialer, Log: log}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +618,7 @@ func TestS29_BackendTrailersCannotForgeTheRequestID(t *testing.T) {
 		}))
 		u, _ := url.Parse(backend.URL)
 		route := config.Route{ID: "r", Host: "h", Backend: u, Timeouts: config.Timeouts{Connect: time.Second, FirstByte: time.Second, ResponseIdle: time.Second, Total: 5 * time.Second}}
-		p, err := New([]config.Route{route}, plainDialer, slog.New(slog.DiscardHandler))
+		p, err := New([]config.Route{route}, Options{Dialer: plainDialer, Log: slog.New(slog.DiscardHandler)}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -139,7 +139,7 @@ func answer(status int) (*http.Response, error) {
 }
 
 func loopbackDial() func(time.Duration) *net.Dialer {
-	return netguard.New([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}).Dialer
+	return netguard.New([]netguard.Allowed{{Prefix: netip.MustParsePrefix("127.0.0.1/32")}}).Dialer
 }
 
 // newTestWorker may reach 127.0.0.1 over http or https.

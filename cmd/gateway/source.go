@@ -18,9 +18,11 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/netguard"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/platform"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/proxy"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/token"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/traffic"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/webhook"
 )
 
@@ -37,7 +39,21 @@ type source struct {
 	snap  *config.Snapshot
 	deps  gateway.Deps
 	load  func(context.Context) (*config.Snapshot, error) // nil when routes come from a file
+	sink  traffic.Sink                                    // nil when there is no database
 	close func()
+}
+
+// count starts counting requests, if there is somewhere to save the counts. The
+// function it returns saves what is left; call it after the last request.
+func (s *source) count(log *slog.Logger) (rec *traffic.Recorder, stop func()) {
+	if s.sink == nil {
+		return nil, func() {}
+	}
+	rec = traffic.NewRecorder(s.sink, log)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); rec.Run(ctx) }()
+	return rec, func() { cancel(); <-done }
 }
 
 // openSource uses Postgres and Redis when DATABASE_URL is set. Otherwise it reads
@@ -52,11 +68,35 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 	}
 	guard := netguard.New(allowed)
 	deps := gateway.Deps{Dialer: guard.Dialer, Log: log}
+	if deps.CloudRun, err = yes(getenv, "CLOUD_RUN"); err != nil {
+		return nil, err
+	}
+	listen := getenv("GATEWAY_LISTEN")
+	if deps.CloudRun && listen == "" && getenv("PORT") != "" {
+		listen = ":" + getenv("PORT")
+	}
+	if file := getenv("BACKEND_TLS_FILE"); file != "" {
+		certs, err := proxy.LoadBackendTLS(file, log)
+		if err != nil {
+			return nil, fmt.Errorf("BACKEND_TLS_FILE: %w", err)
+		}
+		go certs.Watch(ctx)
+		deps.BackendTLS = certs
+	}
 
 	dbURL := getenv("DATABASE_URL")
 	if dbURL == "" {
 		snap, err := config.Load(path)
 		if err != nil {
+			return nil, err
+		}
+		if deps.CloudRun && listen != "" { // the file can only name a loopback address
+			if err := config.CheckAnyListen(listen); err != nil {
+				return nil, fmt.Errorf("GATEWAY_LISTEN or PORT: %w", err)
+			}
+			snap.Listen = listen
+		}
+		if err := connectionCaps(getenv, deps.CloudRun, &snap.Limits); err != nil {
 			return nil, err
 		}
 		deps.Limiter = ratelimit.New(nil, 0)
@@ -72,15 +112,16 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 	if err != nil {
 		return nil, fmt.Errorf("GATEWAY_EXTRA_CA_FILE: %w", err)
 	}
-	listen := getenv("GATEWAY_LISTEN")
-	if err := config.CheckListen(listen); err != nil {
+	check := config.CheckListen
+	if deps.CloudRun {
+		check = config.CheckAnyListen
+	}
+	if err := check(listen); err != nil {
 		return nil, fmt.Errorf("GATEWAY_LISTEN: %w", err)
 	}
 	limits := config.DefaultLimits()
-	if v := getenv("GATEWAY_MAX_CONNECTIONS"); v != "" {
-		if limits.MaxConnections, err = strconv.Atoi(v); err != nil || limits.MaxConnections < 1 {
-			return nil, errors.New("GATEWAY_MAX_CONNECTIONS must be a whole number greater than zero")
-		}
+	if err := connectionCaps(getenv, deps.CloudRun, &limits); err != nil {
+		return nil, err
 	}
 	sealer, allowHTTP, err := webhookSettings(getenv, log)
 	if err != nil {
@@ -108,17 +149,49 @@ func openSource(ctx context.Context, path string, getenv func(string) string, lo
 	}
 	// The limiter reports outages itself, once, in our own format.
 	redis.SetLogger(quiet{})
-	rdb := redis.NewClient(&redis.Options{Addr: redisAddr, ContextTimeoutEnabled: true, MaxRetries: -1})
+	rdb := redis.NewClient(&redis.Options{Addr: redisAddr, Password: getenv("REDIS_PASSWORD"), ContextTimeoutEnabled: true, MaxRetries: -1})
 	tokens := token.NewVerifier(guard.HTTPClient(keyListTimeout, maxKeyList, roots), log)
 	deps.Limiter = ratelimit.New(rdb, redisTimeout)
 	deps.Keys = apikey.NewVerifier(st.APIKey, keyCacheFor)
 	deps.Tokens = tokens
 	deps.Platform = platform.New(st.Webhooks(), sealer, allowHTTP, log)
-	return &source{snap: snap, deps: deps, load: load, close: func() {
+	return &source{snap: snap, deps: deps, load: load, sink: st, close: func() {
 		tokens.Close()
 		_ = rdb.Close()
 		st.Close()
 	}}, nil
+}
+
+// connectionCaps applies the settings for open connections. Behind Cloud Run every
+// connection comes from Google, so a cap for each address would hit everyone.
+func connectionCaps(getenv func(string) string, cloudRun bool, l *config.Limits) error {
+	for name, limit := range map[string]*int{
+		"GATEWAY_MAX_CONNECTIONS": &l.MaxConnections, "GATEWAY_MAX_CONNECTIONS_PER_ADDRESS": &l.MaxPerAddress,
+	} {
+		if v := getenv(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return fmt.Errorf("%s must be a whole number greater than zero", name)
+			}
+			*limit = n
+		}
+	}
+	if cloudRun {
+		l.MaxPerAddress = 0
+	}
+	return nil
+}
+
+// yes reads a setting that is true or false. Anything else is an error, because a
+// guess could weaken a protection.
+func yes(getenv func(string) string, name string) (bool, error) {
+	switch getenv(name) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be true or false", name)
 }
 
 // webhookSettings reads what the webhook API needs. Its errors never quote the key.
@@ -131,15 +204,14 @@ func webhookSettings(getenv func(string) string, log *slog.Logger) (*webhook.Sea
 	if err != nil {
 		return nil, false, fmt.Errorf("WEBHOOK_SEALING_KEY: %w", err)
 	}
-	switch v := getenv("WEBHOOK_ALLOW_HTTP"); v {
-	case "", "false":
-		return sealer, false, nil
-	case "true":
-		log.Warn("WEBHOOK_ALLOW_HTTP is on: partners may register plain http endpoints. For local use only")
-		return sealer, true, nil
-	default:
-		return nil, false, errors.New("WEBHOOK_ALLOW_HTTP must be true or false")
+	allowHTTP, err := yes(getenv, "WEBHOOK_ALLOW_HTTP")
+	if err != nil {
+		return nil, false, err
 	}
+	if allowHTTP {
+		log.Warn("WEBHOOK_ALLOW_HTTP is on: partners may register plain http endpoints. For local use only")
+	}
+	return sealer, allowHTTP, nil
 }
 
 type quiet struct{}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -53,10 +54,17 @@ type Deps struct {
 	Tokens  TokenChecker // nil when only public routes are served
 	Limiter Limiter
 	Dialer  proxy.Dialer
-	Log     *slog.Logger
-	Tracer  trace.TracerProvider
+	// BackendTLS holds the certificates for backends that ask for one, or is nil.
+	BackendTLS proxy.BackendTLS
+	Log        *slog.Logger
+	Tracer     trace.TracerProvider
 	// Platform serves /_gateway/. It is nil when there is no database.
 	Platform http.Handler
+	// Done is told about each request whose route matched. It may be nil, and must
+	// not block.
+	Done func(observe.Done)
+	// CloudRun says that only Cloud Run can reach the listener (T-49).
+	CloudRun bool
 }
 
 // Gateway serves the current routes.
@@ -65,6 +73,9 @@ type Gateway struct {
 	deps    Deps
 	auth    *authenticator
 	current atomic.Pointer[pipeline]
+
+	mu     sync.Mutex // one Update or Close at a time
+	closed bool
 }
 
 // New builds the full request pipeline.
@@ -76,25 +87,45 @@ func New(snap *config.Snapshot, deps Deps) (*Gateway, error) {
 	g.Handler = observe.Middleware(deps.Log, deps.Tracer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Read once, so one request never sees two versions of the routes.
 		g.current.Load().ServeHTTP(w, r)
-	}))
+	}), deps.Done)
+	if deps.CloudRun {
+		g.Handler = server.BehindCloudRun(g.Handler) // first, so that the log has it too
+	}
 	return g, nil
 }
 
 // Update switches to new routes. Requests in progress finish on the old ones.
 // After an error the old routes stay.
 func (g *Gateway) Update(snap *config.Snapshot) error {
-	next, err := g.build(snap)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return errors.New("the gateway is closed")
+	}
+	old := g.current.Load()
+	var known *proxy.Proxy
+	if old != nil {
+		known = old.proxy
+	}
+	next, err := g.build(snap, known)
 	if err != nil {
 		return err
 	}
-	if old := g.current.Swap(next); old != nil {
-		old.proxy.Close()
+	g.current.Store(next)
+	next.proxy.Start()
+	if old != nil {
+		old.proxy.Replace(next.proxy)
 	}
 	return nil
 }
 
-// Close drops idle backend connections.
-func (g *Gateway) Close() { g.current.Load().proxy.Close() }
+// Close stops the health checks and drops idle backend connections.
+func (g *Gateway) Close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+	g.current.Load().proxy.Close()
+}
 
 // pipeline serves one configuration snapshot and never changes.
 type pipeline struct {
@@ -111,7 +142,7 @@ type pipeline struct {
 	platformTimeout time.Duration
 }
 
-func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
+func (g *Gateway) build(snap *config.Snapshot, known *proxy.Proxy) (*pipeline, error) {
 	if g.deps.Platform != nil && (g.deps.Keys == nil || g.deps.Tokens == nil) {
 		return nil, errors.New("the gateway API needs a way to check credentials")
 	}
@@ -134,7 +165,9 @@ func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	px, err := proxy.New(snap.Routes, g.deps.Dialer, g.deps.Log)
+	px, err := proxy.New(snap.Routes, proxy.Options{
+		Dialer: g.deps.Dialer, TLS: g.deps.BackendTLS, HTTPS: g.deps.CloudRun, Log: g.deps.Log,
+	}, known)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +241,7 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch route.Policy {
 	case config.PolicyPublic:
-		if !p.auth.withinLimit(w, r, route, "addr:"+address(r)) {
+		if !p.auth.withinLimit(w, r, route, "addr:"+server.CallerGroup(r.RemoteAddr)) {
 			return
 		}
 	case config.PolicyProtected:

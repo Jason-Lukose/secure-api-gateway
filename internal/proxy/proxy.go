@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,24 +35,46 @@ const (
 	copyBufferSize      = 32 << 10
 	writeGrace          = 5 * time.Second // lets a 504 reach the client after Total expires
 
-	// statusClientClosed is a log-only status: the client has already gone.
-	statusClientClosed = 499
+	// StatusClientClosed is a log-only status: the client has already gone.
+	StatusClientClosed = 499
 )
 
 // Proxy holds one connection pool per route and one retry budget per backend.
 type Proxy struct {
 	handlers   map[string]http.Handler // by route ID
 	budgets    map[string]*budget      // by route ID; routes with the same backend share one
-	transports []*http.Transport
+	breakers   map[target]*breaker
+	checks     map[target]*healthCheck
+	transports []*transport
+}
+
+// target is a backend as one tenant uses it, so that no tenant's traffic can
+// affect how another's is treated. path is empty except for a health check.
+type target struct{ tenant, backend, path string }
+
+// Options are the parts that all routes share.
+type Options struct {
+	Dialer Dialer
+	TLS    BackendTLS // nil: no backend asks for a client certificate
+	// HTTPS says that callers use https although this program does not see it.
+	HTTPS bool
+	Log   *slog.Logger
 }
 
 // Dialer opens connections to backends. The gateway passes one that refuses
 // private addresses, because tenants choose the backend URLs (S-20).
 type Dialer func(timeout time.Duration) *net.Dialer
 
-// New prepares a handler for every route.
-func New(routes []config.Route, dialer Dialer, log *slog.Logger) (*Proxy, error) {
-	p := &Proxy{handlers: make(map[string]http.Handler, len(routes)), budgets: make(map[string]*budget, len(routes))}
+// New prepares a handler for every route. What prev, which may be nil, knows about
+// failing backends carries over. Call Start on the result, then Replace on prev.
+func New(routes []config.Route, opt Options, prev *Proxy) (*Proxy, error) {
+	p := &Proxy{
+		handlers: make(map[string]http.Handler, len(routes)), budgets: make(map[string]*budget, len(routes)),
+		breakers: make(map[target]*breaker), checks: make(map[target]*healthCheck),
+	}
+	if prev == nil {
+		prev = &Proxy{}
+	}
 	budgets := make(map[string]*budget)
 	buffers := newBufferPool()
 	for _, r := range routes {
@@ -65,11 +89,47 @@ func New(routes []config.Route, dialer Dialer, log *slog.Logger) (*Proxy, error)
 			budgets[key] = newBudget()
 		}
 		p.budgets[r.ID] = budgets[key]
-		tr := newTransport(r.Timeouts, dialer)
+		at := target{tenant: r.Tenant, backend: key}
+		if p.breakers[at] == nil {
+			if p.breakers[at] = prev.breakers[at]; p.breakers[at] == nil {
+				p.breakers[at] = newBreaker(at, opt.Log)
+			}
+		}
+		tr := newTransport(r, opt)
 		p.transports = append(p.transports, tr)
-		p.handlers[r.ID] = newHandler(r, &retrier{next: tr, budget: budgets[key]}, buffers, log)
+		rt := &retrier{next: tr, budget: budgets[key], breaker: p.breakers[at]}
+		if r.HealthPath != "" {
+			at.path = r.HealthPath
+			if p.checks[at] == nil {
+				if p.checks[at] = prev.checks[at]; p.checks[at] == nil {
+					p.checks[at] = newHealthCheck(at, r, opt)
+				}
+			}
+			rt.health = p.checks[at]
+		}
+		p.handlers[r.ID] = newHandler(r, rt, buffers, opt)
 	}
 	return p, nil
+}
+
+// Start begins the health checks that are not already running.
+func (p *Proxy) Start() {
+	for _, c := range p.checks {
+		c.start()
+	}
+}
+
+// Replace ends what next, which may be nil, does not continue. Requests in
+// progress are not affected.
+func (p *Proxy) Replace(next *Proxy) {
+	for at, c := range p.checks {
+		if next == nil || next.checks[at] != c {
+			c.stop()
+		}
+	}
+	for _, t := range p.transports {
+		t.closeIdle()
+	}
 }
 
 // Handler returns the handler for a route passed to New.
@@ -82,12 +142,8 @@ func (p *Proxy) Handler(route *config.Route) http.Handler {
 	})
 }
 
-// Close drops idle backend connections.
-func (p *Proxy) Close() {
-	for _, t := range p.transports {
-		t.CloseIdleConnections()
-	}
-}
+// Close stops the health checks and drops idle backend connections.
+func (p *Proxy) Close() { p.Replace(nil) }
 
 // backendKey gives every spelling of one backend address the same budget.
 func backendKey(u *url.URL) string {
@@ -98,12 +154,12 @@ func backendKey(u *url.URL) string {
 	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-func newTransport(t config.Timeouts, dialer Dialer) *http.Transport {
+func newHTTPTransport(t config.Timeouts, dialer Dialer, tlsConfig *tls.Config) *http.Transport {
 	return &http.Transport{
 		// Proxy stays nil: an HTTP_PROXY variable must not redirect partner traffic.
 		DialContext:            dialer(t.Connect).DialContext,
 		TLSHandshakeTimeout:    t.Connect,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:        tlsConfig,
 		ForceAttemptHTTP2:      true,
 		ResponseHeaderTimeout:  t.FirstByte,
 		IdleConnTimeout:        backendIdleTimeout,
@@ -122,7 +178,8 @@ type call struct {
 
 type callKey struct{}
 
-func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.BufferPool, log *slog.Logger) http.Handler {
+func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.BufferPool, opt Options) http.Handler {
+	log := opt.Log
 	rp := &httputil.ReverseProxy{
 		Transport:  rt,
 		BufferPool: buffers,
@@ -137,6 +194,9 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 				setClient(pr.Out.Header, c)
 			}
 			pr.SetXForwarded()
+			if opt.HTTPS {
+				pr.Out.Header.Set("X-Forwarded-Proto", "https")
+			}
 			// The caller's spelling may carry a fake port, so send the configured host.
 			pr.Out.Header.Set("X-Forwarded-Host", route.Host)
 			pr.Out.Header.Set(apierr.RequestIDHeader, observe.RequestID(pr.In.Context()))
@@ -241,7 +301,17 @@ func writeError(w http.ResponseWriter, r *http.Request, err error, log *slog.Log
 	// Check err as well as the context. After a failed dial, net/http may cancel
 	// the context while the client is still there and waiting for an answer.
 	if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) {
-		w.WriteHeader(statusClientClosed)
+		w.WriteHeader(StatusClientClosed)
+		return
+	}
+
+	var ue *unavailableError
+	if errors.As(err, &ue) {
+		// The access log says why. The breaker and the health check log each change
+		// once, so an outage does not add a line for every request.
+		observe.SetReason(ctx, ue.reason)
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(ue.wait.Seconds())))))
+		apierr.Write(w, http.StatusServiceUnavailable, apierr.CodeBackendDown, "The backend is unavailable. Wait for the time in Retry-After.")
 		return
 	}
 

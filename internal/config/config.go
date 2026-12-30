@@ -30,6 +30,7 @@ type fileLimits struct {
 	MaxHeaderBytes    *string `yaml:"max_header_bytes"`
 	MaxHeaderCount    *string `yaml:"max_header_count"`
 	MaxConnections    *string `yaml:"max_connections"`
+	MaxPerAddress     *string `yaml:"max_connections_per_address"`
 }
 
 type fileTenant struct {
@@ -60,6 +61,7 @@ type fileRoute struct {
 	RateLimit    fileRateLimit `yaml:"rate_limit"`
 	RedisDown    string        `yaml:"redis_down"`
 	Backend      string        `yaml:"backend"`
+	HealthPath   string        `yaml:"health_path"`
 	MaxBodyBytes *string       `yaml:"max_body_bytes"`
 	Timeouts     fileTimeouts  `yaml:"timeouts"`
 }
@@ -121,12 +123,12 @@ func singleDocument(data []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc, extra yaml.Node
 	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-		return nil, errors.New("route file is empty")
+		return nil, errors.New("file is empty")
 	} else if err != nil {
 		return nil, fmt.Errorf("parse YAML: %w", err)
 	}
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("route file must contain exactly one YAML document")
+		return nil, errors.New("file must contain exactly one YAML document")
 	}
 	return &doc, nil
 }
