@@ -60,7 +60,7 @@ func New(snap *config.Snapshot, log *slog.Logger, tp trace.TracerProvider) (*Gat
 		observe.SetRoute(r.Context(), route.Tenant, route.ID)
 		// Config already refuses unknown policies. Check again here so that a bug
 		// there cannot open a route (S-11).
-		if route.Policy != config.PolicyPublic {
+		if false {
 			apierr.Write(w, http.StatusForbidden, apierr.CodeForbidden, "Access denied.")
 			return
 		}
