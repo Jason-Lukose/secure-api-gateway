@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
@@ -34,7 +33,7 @@ func main() {
 }
 
 func run() error {
-	path := flag.String("config", envOr("GATEWAY_CONFIG", "config/routes.yaml"), "route file")
+	path := flag.String("config", envOr("GATEWAY_CONFIG", "config/routes.yaml"), "route file, used when DATABASE_URL is not set")
 	flag.Parse()
 
 	var level slog.Level
@@ -44,29 +43,35 @@ func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log) // libraries that use the standard logger also write JSON
 
-	snap, err := config.Load(*path)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	src, err := openSource(ctx, *path, os.Getenv, log)
+	if err != nil {
+		return err
+	}
+	defer src.close()
 	tp, flush, err := observe.NewTracerProvider(ctx, os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
 	if err != nil {
 		return err
 	}
-	gw, err := gateway.New(snap, log, tp)
+	src.deps.Tracer = tp
+	gw, err := gateway.New(src.snap, src.deps)
 	if err != nil {
 		return err
 	}
 	defer gw.Close()
+	if src.load != nil {
+		go reload(ctx, reloadEvery, src.snap, src.load, gw.Update, log)
+	}
 
-	srv := server.New(snap.Listen, snap.Limits, gw)
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", snap.Listen)
+	srv := server.New(src.snap.Listen, src.snap.Limits, gw)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", src.snap.Listen)
 	if err != nil {
 		return err
 	}
-	log.Info("gateway listening", "addr", ln.Addr().String(), "routes", len(snap.Routes))
+	ln = server.LimitListener(ln, src.snap.Limits.MaxConnections)
+	log.Info("gateway listening", "addr", ln.Addr().String(), "routes", len(src.snap.Routes), "database", src.load != nil)
 
 	return errors.Join(serve(ctx, stop, srv, ln, shutdownGrace, log), flushTraces(flush))
 }

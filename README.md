@@ -2,7 +2,7 @@
 
 Companies that open their APIs to partners need the same things in front of every service: sign-in, limits, logs, and safe forwarding. This gateway does that work in one place, so each backend does not have to.
 
-**Status:** Milestone 1 of 5 (proxy) is built. There is **no sign-in or rate limiting yet**, so the gateway only listens on `127.0.0.1`.
+**Status:** Milestones 1 (proxy) and 2 (access) of 5 are built. There is no TLS yet, so the gateway only listens on `127.0.0.1`.
 
 ## Quick start
 
@@ -20,56 +20,82 @@ curl -i -H 'Host: api.acme.test' http://127.0.0.1:8080/orders/echo
 
 The reply shows what the backend received, and the `X-Request-Id` header matches a line in the gateway's log.
 
+That version has public routes only. For sign-in and limits you also need Docker:
+
+```bash
+make up
+make access
+```
+
+It prints a `curl` command with a new API key. Without the key you get 401; with too many calls, 429.
+
 ## How a request flows
 
 ```mermaid
 flowchart LR
-  C[Client] --> L[Listener<br/>time and size limits]
+  C[Client] --> L[Listener<br/>connection, time,<br/>and size limits]
   L --> O[Request ID<br/>log and trace]
-  O --> R[Route match<br/>host and path]
-  R --> P[Policy check<br/>deny by default]
-  P --> B[Body limit]
-  B --> X[Proxy<br/>safe headers, budgeted retry]
+  O --> R[Route match<br/>host chooses tenant]
+  R --> A[Sign-in<br/>API key or token]
+  A --> T[Rate limit]
+  T --> Q[Scopes]
+  Q --> X[Proxy<br/>removes the credential,<br/>adds identity headers]
   X --> S[Backend]
+  A -.-> PG[(Postgres<br/>key hashes)]
+  A -.-> J[Tenant's<br/>key server]
+  T -.-> RD[(Redis<br/>counters)]
 ```
 
 ## What works today
 
-- Routes by host and path. Paths that a backend might read differently are rejected.
-- A route with no policy stops the gateway from starting.
-- Limits on header, body, connect, response, idle, and total time, and on header and body size.
-- Callers cannot fake `X-Forwarded-*`, `X-Request-Id`, or similar headers.
-- Large responses are streamed, and backend connections are reused.
-- Safe requests are retried once, within a budget that protects a failing backend.
-- Every forwarded request has one ID in the response, log, and trace.
+- **Sign-in:** API keys, or access tokens from the tenant's own issuer. Tokens must pass every check: signature, algorithm, issuer, audience, expiry, type, and scope.
+- **Tenant isolation:** a key or token works only on its own tenant's host. Postgres enforces the separation as a second layer.
+- **Limits:** a rate limit per client and route that holds across instances, with `Retry-After`. Each route decides what happens when Redis is down.
+- **Deny by default:** a route with no policy is refused. So is a path that a backend might read differently.
+- **Safe forwarding:** callers cannot fake identity headers, and backends never see the caller's credential. They get `X-Gateway-Tenant`, `X-Gateway-Client`, `X-Gateway-Scopes`, and `X-Gateway-Auth-Method`. On public routes, `Authorization` passes through to the backend.
+- **No way inside:** backend and key-server addresses that lead to a private network are blocked when connecting.
+- **Reliability:** streaming, connection reuse, budgeted retries, and route changes without a restart.
 
-Routes live in [config/routes.yaml](config/routes.yaml).
+Routes live in [config/routes.yaml](config/routes.yaml) (public only) and [config/access.yaml](config/access.yaml) (loaded into Postgres by `gatewayctl`).
+
+> **Warning for backend owners:** until mutual TLS arrives in Milestone 4, a backend cannot tell the gateway from someone who calls it directly with fake `X-Gateway-*` headers. Block direct access to the backend with a firewall.
 
 ## Measured results
 
-Added latency at 1,000 requests/sec, median of three 10-second runs:
+Everything ran on one laptop (Apple M5 Pro, 15 cores) with no real network and no TLS. This shows the gateway's own cost, not cloud latency.
 
-| p50 | p95 | p99 | Failed |
-|---|---|---|---|
-| 0.152 ms | 0.209 ms | 0.339 ms | 0 of 30,003 |
+Added latency at 1,000 requests/sec, median of three 10-second runs, no failures:
 
-Everything ran on one laptop (Apple M5 Pro, 15 cores) with no real network and no TLS, so this shows the gateway's own cost, not cloud latency. [Raw output](docs/results/2026-12-29-baseline-2a90c34/README.md)
+| Route | Measured | p50 | p95 | p99 |
+|---|---|---|---|---|
+| Public | [before review fixes](docs/results/2026-12-29-access-34eae8a/README.md) | 0.120 ms | 0.198 ms | 0.262 ms |
+| Public | [current code, busy machine](docs/results/2026-12-30-access-73e2305/README.md) | 0.143 ms | 0.180 ms | 0.198 ms |
+| API key, scope, and shared limit | before review fixes | 0.475 ms | 0.647 ms | 0.795 ms |
+| API key, scope, and shared limit | current code, busy machine | 0.616 ms | 0.831 ms | 1.145 ms |
+
+A side-by-side run found no consistent difference between the two versions.
+
+One client spread its calls over three gateways for 30 seconds. At limits of 1,500, 3,000, and 6,000 per minute, the number allowed matched the limit exactly in the latest run and was within 0.07% in the one before. [Latest](docs/results/2026-12-30-limits-73e2305/README.md), [earlier](docs/results/2026-12-29-limits-54a8bec/README.md)
 
 ## Known limitations
 
-- No authentication, API keys, tenant isolation, or rate limits until Milestone 2.
+- A stolen key or token works until it expires or is revoked. A revoked key can work for 10 more seconds, and a withdrawn signing key for 6 more minutes.
+- API keys stop working about 10 seconds into a Postgres outage. Tokens keep working.
+- A tenant with invalid stored settings is taken offline (404) until they are corrected.
+- Limits by address count everyone behind one shared address as one caller. This must be solved before the gateway runs behind a load balancer (Milestone 4).
+- There is no cap on connections per address, so one determined source can use up the total.
+- Tokens were tested with a small local issuer, not yet with a real identity provider.
 - WebSockets and other protocol upgrades are rejected.
 - Malformed requests and oversized headers are refused before a request ID exists.
 - Header protection is a list of known identity headers. A backend that trusts another header needs it added.
 - A backend that sends more bytes than it declares can affect other callers of the same route ([ADR 7](docs/adr/0007-reuse-backend-connections.md)).
-- There is no limit on total connections yet.
-- Changing routes requires a restart.
 
 ## Development
 
-Run `make help` for all commands. `make lint`, `make test`, and `make smoke` need only Go. `make secrets` needs [gitleaks](https://github.com/gitleaks/gitleaks), and `make bench` needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
+Run `make help` for all commands. `make lint` needs only Go. `make test`, `make smoke`, and `make attack` also need `make up`. `make secrets` needs [gitleaks](https://github.com/gitleaks/gitleaks), and `make bench` needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
 
 - Design decisions: [docs/adr](docs/adr)
+- What could go wrong and what stops it: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 - How each requirement is checked: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)
 
 **Cost:** nothing here costs money. The project targets $0 in the cloud too.

@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -10,16 +10,31 @@ setup: ## Download pinned dependencies and tools
 	go mod download
 	go mod download -modfile=tools/go.mod
 
-build: ## Build both programs into bin/
+build: ## Build all programs into bin/
 	go build -o bin/ ./cmd/...
 
-run: ## Start the gateway and sample backend (Ctrl-C stops both)
+run: ## Start the gateway with public routes only (Ctrl-C stops both)
 	./scripts/local.sh run
 
-down: ## Stop leftover local processes started from bin/
-	-pkill -f '^bin/(gateway|samplebackend)'
+up: ## Start local Postgres and Redis (needs Docker)
+	docker compose up -d --wait
 
-smoke: ## Start everything, check main behaviours, stop
+down: ## Stop local programs and containers; stored data is kept
+	./scripts/local.sh down
+	docker compose down
+
+db-check: ## Show the database versions and roles
+	docker compose exec -T postgres psql -U postgres -d gateway -Atc "select version()"
+	docker compose exec -T postgres psql -U postgres -Atc "select rolname, 'superuser=' || rolsuper, 'bypassrls=' || rolbypassrls from pg_roles where rolname like 'gateway%'"
+	docker compose exec -T redis redis-cli info server | grep redis_version
+
+access: ## Start the gateway with sign-in and limits (needs make up)
+	./scripts/local.sh access
+
+attack: ## Attack the running local stack from outside (needs make up)
+	ATTACK_FLAGS=-v ./scripts/local.sh attack
+
+smoke: ## Start everything, check main behaviours, stop (needs make up)
 	./scripts/local.sh smoke
 
 fmt: ## Format the code
@@ -28,6 +43,7 @@ fmt: ## Format the code
 lint: ## Check formatting and run static analysis
 	$(TOOL) golangci-lint fmt --diff
 	$(TOOL) golangci-lint run
+	$(TOOL) sqlc diff
 	./scripts/check-threats.sh
 
 check-threats: ## Check that the threat model's test links are true
@@ -43,12 +59,19 @@ secrets: ## Scan files and history for secrets
 	gitleaks dir . --redact
 	gitleaks git . --redact
 
-bench: ## Measure added latency (needs k6; RATE, DURATION, RUNS can be set)
+bench-limits: ## Measure limit accuracy across three instances (needs make up)
+	./bench/limits.sh
+
+bench: ## Measure added latency (needs k6 and make up; RATE, DURATION, RUNS can be set)
 	./bench/run.sh
 
 fuzz: ## Fuzz the router for 30 seconds
 	go test -run '^$$' -fuzz=FuzzMatch -fuzztime=30s ./internal/router
 
-acceptance: ## Run every Milestone 1 check except the benchmark
-	$(MAKE) -j lint test vuln secrets smoke TESTFLAGS=-count=1
+stack: ## Run the smoke checks, then the attack tests
+	./scripts/local.sh smoke
+	./scripts/local.sh attack
+
+acceptance: up ## Run every check except the benchmarks
+	$(MAKE) -j lint test vuln secrets stack TESTFLAGS=-count=1
 	$(MAKE) fuzz

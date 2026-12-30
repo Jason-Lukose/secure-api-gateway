@@ -19,7 +19,7 @@ export const options = {
 };
 
 export default function () {
-  http.get(__ENV.URL, { headers: { Host: 'api.acme.test' } });
+  http.get(__ENV.URL, { headers: { Host: 'api.bench.test', ...(__ENV.KEY && __ENV.URL.includes('/key/') ? { 'X-API-Key': __ENV.KEY } : {}) } });
 }
 
 export function handleSummary(data) {

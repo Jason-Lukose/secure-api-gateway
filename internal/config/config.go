@@ -17,9 +17,10 @@ import (
 // omitted field (nil, gets the default) differs from an explicit "0" (an error),
 // and so that we parse them ourselves and can name the field that is wrong.
 type fileConfig struct {
-	Listen string      `yaml:"listen"`
-	Limits fileLimits  `yaml:"limits"`
-	Routes []fileRoute `yaml:"routes"`
+	Listen  string       `yaml:"listen"`
+	Limits  fileLimits   `yaml:"limits"`
+	Tenants []fileTenant `yaml:"tenants"`
+	Routes  []fileRoute  `yaml:"routes"`
 }
 
 type fileLimits struct {
@@ -28,17 +29,39 @@ type fileLimits struct {
 	BodyIdleTimeout   *string `yaml:"body_idle_timeout"`
 	MaxHeaderBytes    *string `yaml:"max_header_bytes"`
 	MaxHeaderCount    *string `yaml:"max_header_count"`
+	MaxConnections    *string `yaml:"max_connections"`
+}
+
+type fileTenant struct {
+	ID     string      `yaml:"id"`
+	Issuer *fileIssuer `yaml:"issuer"`
+}
+
+type fileIssuer struct {
+	URL               string   `yaml:"url"`
+	JWKSURL           string   `yaml:"jwks_url"`
+	Audience          string   `yaml:"audience"`
+	Algorithms        []string `yaml:"algorithms"`
+	AllowPlainJWTType bool     `yaml:"allow_plain_jwt_type"`
+}
+
+type fileRateLimit struct {
+	PerMinute *string `yaml:"per_minute"`
+	Burst     *string `yaml:"burst"`
 }
 
 type fileRoute struct {
-	ID           string       `yaml:"id"`
-	Tenant       string       `yaml:"tenant"`
-	Host         string       `yaml:"host"`
-	PathPrefix   string       `yaml:"path_prefix"`
-	Policy       string       `yaml:"policy"`
-	Backend      string       `yaml:"backend"`
-	MaxBodyBytes *string      `yaml:"max_body_bytes"`
-	Timeouts     fileTimeouts `yaml:"timeouts"`
+	ID           string        `yaml:"id"`
+	Tenant       string        `yaml:"tenant"`
+	Host         string        `yaml:"host"`
+	PathPrefix   string        `yaml:"path_prefix"`
+	Policy       string        `yaml:"policy"`
+	Scopes       []string      `yaml:"scopes"`
+	RateLimit    fileRateLimit `yaml:"rate_limit"`
+	RedisDown    string        `yaml:"redis_down"`
+	Backend      string        `yaml:"backend"`
+	MaxBodyBytes *string       `yaml:"max_body_bytes"`
+	Timeouts     fileTimeouts  `yaml:"timeouts"`
 }
 
 type fileTimeouts struct {
@@ -87,8 +110,8 @@ func Parse(data []byte) (*Snapshot, error) {
 	p.checkNulls(doc)
 
 	snap := p.build(file)
-	if len(p) > 0 {
-		return nil, errors.Join(p...)
+	if err := p.err(); err != nil {
+		return nil, err
 	}
 	return snap, nil
 }
@@ -109,6 +132,8 @@ func singleDocument(data []byte) (*yaml.Node, error) {
 }
 
 type problems []error
+
+func (p problems) err() error { return errors.Join(p...) }
 
 func (p *problems) add(format string, args ...any) {
 	*p = append(*p, fmt.Errorf(format, args...))

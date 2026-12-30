@@ -24,6 +24,12 @@ const (
 	CodeBackendTimeout = "backend_timeout"
 	CodeInternal       = "internal_error"
 	CodeMethod         = "method_not_allowed"
+	CodeNoCredential   = "missing_credential"
+	CodeBadCredential  = "invalid_credential" //nolint:gosec // an error code, not a secret
+	CodeManyCredential = "multiple_credentials"
+	CodeScope          = "insufficient_scope"
+	CodeRateLimited    = "rate_limited"
+	CodeUnavailable    = "temporarily_unavailable"
 )
 
 type body struct {

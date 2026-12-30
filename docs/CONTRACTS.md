@@ -66,3 +66,55 @@ Notes learned while building:
 - Every `ResponseWriter` wrapper needs an `Unwrap` method, or read deadlines cannot be set and body reads fail.
 - `Match` returns a pointer to the router's own copy of a route. Treat it as read-only and look routes up by ID.
 - `net/http` answers malformed requests and oversized headers (400, 431) before any handler runs. Those responses have no request ID.
+
+# Package contracts for Milestone 2
+
+Shared types: `internal/config/types.go`, `internal/identity`. Tests get containers from `internal/testenv` (`make up`). Tests in several packages share one database and one Redis, so each test uses its own random tenant or key names and never truncates or flushes.
+
+```go
+// internal/store (Postgres). Migrations are embedded SQL run by goose.
+func Migrate(ctx context.Context, ownerURL string) error // idempotent; safe to run at the same time as another
+func Open(ctx context.Context, appURL string) (*Store, error)              // role gateway_app
+func (*Store) Snapshot(ctx context.Context) (*config.Snapshot, error)      // Tenants and Routes only
+func (*Store) APIKey(ctx context.Context, tenant, keyID string) (identity.KeyRecord, error) // an identity.KeyLookup
+func (*Store) Close()
+func OpenAdmin(ctx context.Context, adminURL string) (*Admin, error)       // role gateway_admin
+func (*Admin) Apply(ctx context.Context, snap *config.Snapshot) error      // replaces the routes and issuer of each listed tenant, in one transaction
+func (*Admin) CreateClient(ctx context.Context, tenant, clientID string) error
+func (*Admin) CreateKey(ctx context.Context, rec identity.KeyRecord) error // client must exist in that tenant
+func (*Admin) RevokeKey(ctx context.Context, tenant, keyID string) error   // identity.ErrNotFound if absent
+func (*Admin) ListKeys(ctx context.Context, tenant string) ([]identity.KeyRecord, error)
+func (*Admin) Close()
+
+// internal/netguard
+var ErrBlocked error
+func New(allowPrivate []netip.Prefix) *Guard
+func ParseAllowList(s string) ([]netip.Prefix, error)                      // comma-separated CIDRs
+func (*Guard) Dialer(timeout time.Duration) *net.Dialer                    // checks the resolved IP in ControlContext, at connect time
+func (*Guard) HTTPClient(timeout time.Duration, maxBody int64, roots *x509.CertPool) *http.Client // no redirects, no proxy, body capped; nil roots: the system's
+
+// internal/apikey. Format: gwk_<16 lower-case base32 chars>_<52 lower-case base32 chars, 256 random bits>
+type New struct { ID, Plaintext string; Hash [32]byte }
+func Generate() (New, error)
+func NewVerifier(lookup identity.KeyLookup, cacheFor time.Duration) *Verifier
+func (*Verifier) Verify(ctx context.Context, tenant, presented string) (identity.Client, string, error) // client, key ID safe to log, identity.ErrInvalid or ErrUnavailable
+
+// internal/ratelimit
+type Decision struct { Allowed bool; Remaining int; RetryAfter time.Duration }
+type Key struct { Tenant, Route, Subject string }                         // Subject is a client ID or an address
+func New(rdb redis.UniversalClient, timeout time.Duration) *Limiter       // rdb nil: always local
+func (*Limiter) Allow(ctx context.Context, k Key, l config.RateLimit, down config.RedisDown, unsafeMethod bool) (Decision, error)
+var ErrUnavailable error                                                   // Redis is down and the route is strict
+
+// internal/token
+func NewVerifier(client *http.Client, log *slog.Logger) *Verifier
+func (*Verifier) Verify(ctx context.Context, tenant config.Tenant, raw string) (identity.Client, error)
+func (*Verifier) Close()
+
+// internal/server
+func LimitListener(ln net.Listener, max int) net.Listener
+```
+
+Order for one request: route match (chooses the tenant) -> refuse an address with too many failed attempts -> authenticate -> rate limit -> scopes -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.
+
+A blocked address may still use credentials that are already cached. Public routes also drop API keys, but pass `Authorization` through: it belongs to the backend there. `Snapshot` returns stored rows as they are; `config.CheckTenant` applies the route file's rules to each tenant.

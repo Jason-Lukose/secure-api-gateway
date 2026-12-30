@@ -117,7 +117,7 @@ routes:
 	if snap.Listen != "[::1]:0" {
 		t.Errorf("Listen = %q", snap.Listen)
 	}
-	wantLimits := Limits{time.Second, 2 * time.Second, 3 * time.Second, 4096, 7}
+	wantLimits := Limits{time.Second, 2 * time.Second, 3 * time.Second, 4096, 7, 10000}
 	if snap.Limits != wantLimits {
 		t.Errorf("Limits = %+v, want %+v", snap.Limits, wantLimits)
 	}
@@ -152,7 +152,7 @@ func TestConfig_DefaultLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := Limits{5 * time.Second, 60 * time.Second, 10 * time.Second, 16384, 100}
+			want := Limits{5 * time.Second, 60 * time.Second, 10 * time.Second, 16384, 100, 10000}
 			if snap.Limits != want {
 				t.Errorf("Limits = %+v, want %+v", snap.Limits, want)
 			}

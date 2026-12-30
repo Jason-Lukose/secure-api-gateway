@@ -1,0 +1,9 @@
+# Routes for the benchmarks. The first two never reach their limit; the others
+# are used to measure how exact the limit is.
+listen: 127.0.0.1:8080
+routes:
+  - {id: bench-public, tenant: bench, host: api.bench.test, path_prefix: /public, policy: public, backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 100000000, burst: 1000000}}
+  - {id: bench-key, tenant: bench, host: api.bench.test, path_prefix: /key, policy: protected, scopes: [bench], backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 100000000, burst: 1000000}}
+  - {id: bench-limit-1500, tenant: bench, host: api.bench.test, path_prefix: /limit/1500, policy: protected, scopes: [bench], backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 1500, burst: 50}}
+  - {id: bench-limit-3000, tenant: bench, host: api.bench.test, path_prefix: /limit/3000, policy: protected, scopes: [bench], backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 3000, burst: 50}}
+  - {id: bench-limit-6000, tenant: bench, host: api.bench.test, path_prefix: /limit/6000, policy: protected, scopes: [bench], backend: "http://127.0.0.1:9001", rate_limit: {per_minute: 6000, burst: 50}}

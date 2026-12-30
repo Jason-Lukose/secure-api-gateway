@@ -22,6 +22,7 @@ import (
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/apierr"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
 )
 
@@ -43,8 +44,12 @@ type Proxy struct {
 	transports []*http.Transport
 }
 
+// Dialer opens connections to backends. The gateway passes one that refuses
+// private addresses, because tenants choose the backend URLs (S-20).
+type Dialer func(timeout time.Duration) *net.Dialer
+
 // New prepares a handler for every route.
-func New(routes []config.Route, log *slog.Logger) (*Proxy, error) {
+func New(routes []config.Route, dialer Dialer, log *slog.Logger) (*Proxy, error) {
 	p := &Proxy{handlers: make(map[string]http.Handler, len(routes)), budgets: make(map[string]*budget, len(routes))}
 	budgets := make(map[string]*budget)
 	buffers := newBufferPool()
@@ -60,7 +65,7 @@ func New(routes []config.Route, log *slog.Logger) (*Proxy, error) {
 			budgets[key] = newBudget()
 		}
 		p.budgets[r.ID] = budgets[key]
-		tr := newTransport(r.Timeouts)
+		tr := newTransport(r.Timeouts, dialer)
 		p.transports = append(p.transports, tr)
 		p.handlers[r.ID] = newHandler(r, &retrier{next: tr, budget: budgets[key]}, buffers, log)
 	}
@@ -93,10 +98,10 @@ func backendKey(u *url.URL) string {
 	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
-func newTransport(t config.Timeouts) *http.Transport {
+func newTransport(t config.Timeouts, dialer Dialer) *http.Transport {
 	return &http.Transport{
 		// Proxy stays nil: an HTTP_PROXY variable must not redirect partner traffic.
-		DialContext:            (&net.Dialer{Timeout: t.Connect, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:            dialer(t.Connect).DialContext,
 		TLSHandshakeTimeout:    t.Connect,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:      true,
@@ -127,6 +132,10 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			pr.Out.URL.Host = route.Backend.Host
 			pr.Out.Host = "" // send the backend's own host; the original is in X-Forwarded-Host
 			stripIdentityHeaders(pr.Out.Header)
+			dropAPIKeys(pr.Out.Header)
+			if c, ok := identity.FromContext(pr.In.Context()); ok {
+				setClient(pr.Out.Header, c)
+			}
 			pr.SetXForwarded()
 			// The caller's spelling may carry a fake port, so send the configured host.
 			pr.Out.Header.Set("X-Forwarded-Host", route.Host)
@@ -142,8 +151,9 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			ctx := res.Request.Context()
 			// The observe middleware owns this header on responses.
 			res.Header.Del(apierr.RequestIDHeader)
+			res.Trailer.Del(apierr.RequestIDHeader)
 			if c, ok := ctx.Value(callKey{}).(*call); ok {
-				res.Body = &idleBody{ReadCloser: res.Body, idle: route.Timeouts.ResponseIdle, cancel: c.cancel}
+				res.Body = &idleBody{ReadCloser: res.Body, idle: route.Timeouts.ResponseIdle, cancel: c.cancel, res: res}
 			}
 			return nil
 		},
@@ -278,12 +288,18 @@ type idleBody struct {
 	io.ReadCloser
 	idle   time.Duration
 	cancel context.CancelCauseFunc
+	res    *http.Response
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	timer := time.AfterFunc(b.idle, func() { b.cancel(errResponseIdle) })
 	defer timer.Stop()
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		// Trailers arrive with the end of the body. The request ID is ours alone.
+		b.res.Trailer.Del(apierr.RequestIDHeader)
+	}
+	return n, err
 }
 
 type bufferPool struct{ pool sync.Pool }

@@ -40,7 +40,13 @@ func start(t *testing.T, l config.Limits, h http.Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(ln.Addr().String(), l, h)
+	serve(t, New(ln.Addr().String(), l, h), ln)
+	return ln.Addr().String()
+}
+
+// serve runs srv on ln until the test ends.
+func serve(t *testing.T, srv *http.Server, ln net.Listener) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	t.Cleanup(func() {
@@ -49,7 +55,6 @@ func start(t *testing.T, l config.Limits, h http.Handler) string {
 			t.Errorf("serve: %v", err)
 		}
 	})
-	return ln.Addr().String()
 }
 
 type client struct {

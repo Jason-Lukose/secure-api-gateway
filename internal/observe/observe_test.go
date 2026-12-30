@@ -479,3 +479,13 @@ func TestS29_TracerProviderRejectsBadEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestS29_LoggedReasonIsBounded(t *testing.T) {
+	h := newHarness(t, func(_ http.ResponseWriter, r *http.Request) { SetReason(r.Context(), strings.Repeat("x", 5000)) })
+	if _, _, err := h.do(t, http.MethodGet, "/", nil); err != nil {
+		t.Fatal(err)
+	}
+	if reason, _ := h.line(t)["reason"].(string); len(reason) != maxReason {
+		t.Errorf("logged a reason of %d characters, want %d", len(reason), maxReason)
+	}
+}

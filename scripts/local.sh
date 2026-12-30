@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
-# Starts the sample backend and the gateway, and stops both on exit.
-#   local.sh run     keep running until Ctrl-C
-#   local.sh smoke   check the main behaviours, then stop
+# Starts the programs on this machine and stops them on exit.
+#   local.sh run      public routes from a file; needs only Go
+#   local.sh access   sign-in, limits, and routes from Postgres; needs `make up`
+#   local.sh smoke    check the main behaviours of both, then stop
+#   local.sh down     stop programs that an interrupted run left behind
+#   local.sh attack   run the attack tests against the second
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 GW=http://127.0.0.1:8080
 pids=()
-stop() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
+stop() {
+  for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  pids=(); rm -f "tmp/pids.$$"
+}
+started() { pids+=("$1"); mkdir -p tmp; echo "$1" >>"tmp/pids.$$"; } # `down` reads this file
 trap stop EXIT
 trap 'exit 0' INT TERM
 
-for port in 8080 9001; do
+if [ "${1:-}" = down ]; then # stop what an interrupted run left behind, and nothing else
+  for p in $(cat tmp/pids.* 2>/dev/null); do
+    case "$(ps -o command= -p "$p" 2>/dev/null)" in
+      bin/gateway|bin/gateway\ *|bin/samplebackend*|bin/sampleissuer*) kill "$p" && echo "stopped $p" ;;
+    esac
+  done
+  rm -f tmp/pids.*; trap - EXIT; exit 0
+fi
+
+for port in 8080 9001 9443; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "port $port is already in use" >&2; exit 1
   fi
@@ -19,41 +36,117 @@ done
 mkdir -p tmp
 go build -o bin/ ./cmd/...
 
-if [ "${1:-run}" = run ]; then
-  bin/samplebackend & pids+=($!)
-  bin/gateway & pids+=($!)
-  echo "Try: curl -i -H 'Host: api.acme.test' $GW/orders/echo"
-  wait
-  exit 0
-fi
+# The demo backends and issuer are on this machine, which tenant URLs may not
+# normally reach. Allow exactly this one address.
+export GATEWAY_ALLOW_PRIVATE=127.0.0.1/32
 
-bin/samplebackend >tmp/backend.log 2>&1 & pids+=($!)
-bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; pids+=("$gw_pid")
-for _ in $(seq 50); do
-  curl -s -o /dev/null "$GW" && curl -s -o /dev/null http://127.0.0.1:9001/ok && break
-  sleep 0.1
-done
+wait_for() { # URL
+  for _ in $(seq 50); do curl -sk -o /dev/null "$1" && return; sleep 0.1; done
+  echo "$1 did not start; see tmp/" >&2; exit 1
+}
+
+start_public() {
+  bin/samplebackend >tmp/backend.log 2>&1 & started $!
+  env -u DATABASE_URL bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; started "$gw_pid"
+  wait_for http://127.0.0.1:9001/ok; wait_for "$GW"
+}
+
+# These passwords work only against the containers in compose.yaml.
+start_access() {
+  local db=127.0.0.1:55432/gateway?sslmode=disable
+  export OWNER_DATABASE_URL="postgres://gateway_owner:local-owner@$db"
+  export ADMIN_DATABASE_URL="postgres://gateway_admin:local-admin@$db"
+  export GATEWAY_EXTRA_CA_FILE=tmp/issuer-ca.pem
+  bin/gatewayctl migrate 2>tmp/ctl.log || { cat tmp/ctl.log >&2; echo 'Is Postgres up? Run "make up".' >&2; exit 1; }
+  bin/gatewayctl apply -f config/access.yaml 2>>tmp/ctl.log
+  for t in acme globex; do bin/gatewayctl client-create -tenant $t -client partner-1 2>>tmp/ctl.log || true; done # may exist already
+  KEY=$(new_key acme orders:read)
+  GLOBEX_KEY=$(new_key globex orders:read)
+  export KEY GLOBEX_KEY
+  bin/samplebackend >tmp/backend.log 2>&1 & started $!
+  bin/sampleissuer >tmp/issuer.log 2>&1 & started $!
+  wait_for https://127.0.0.1:9443/keys
+  DATABASE_URL="postgres://gateway_app:local-app@$db" REDIS_ADDR=127.0.0.1:56379 GATEWAY_LISTEN=127.0.0.1:8080 \
+    bin/gateway >tmp/gateway.log 2>&1 & gw_pid=$!; started "$gw_pid"
+  wait_for http://127.0.0.1:9001/ok; wait_for "$GW"
+}
+new_key() { bin/gatewayctl key-create -tenant "$1" -client partner-1 -scopes "$2" -expires 1h 2>>tmp/ctl.log; }
+token() { # scope
+  curl -s --cacert tmp/issuer-ca.pem -d client_id=partner-2 -d audience=acme-api -d "scope=$1" https://127.0.0.1:9443/token |
+    sed 's/.*"access_token":"\([^"]*\)".*/\1/'
+}
 
 fail=0
 check() { # name, wanted status, curl arguments
   local name=$1 want=$2 got id; shift 2
-  got=$(curl -s -m 10 -o tmp/body -D tmp/headers -w '%{http_code}' -H 'Host: api.acme.test' "$@" || true)
-  id=$(tr -d '\r' <tmp/headers | awk 'tolower($1)=="x-request-id:"{print $2}')
+  got=$(curl -s -m 10 -o tmp/body -D tmp/headers -w '%{http_code}' -H "Host: ${HOST:-api.acme.test}" "$@" || true)
+  id=$(tr -d '\r' <tmp/headers | awk 'tolower($1)=="x-request-id:"{id=$2} END{print id}')
   if [ "$got" = "$want" ] && [ -n "$id" ] && grep -qF "$id" tmp/gateway.log >/dev/null; then
-    printf 'ok    %-28s %s  %s\n' "$name" "$got" "$id"
+    printf 'ok    %-30s %s  %s\n' "$name" "$got" "$id"
   else
-    printf 'FAIL  %-28s got %s, want %s, id "%s"\n' "$name" "$got" "$want" "$id"; fail=1
+    printf 'FAIL  %-30s got %s, want %s, id "%s"\n' "$name" "$got" "$want" "$id"; fail=1
   fi
 }
-head -c 2000000 /dev/zero >tmp/big
-check "forwards a request"     200 "$GW/orders/echo"
-check "unknown path"           404 "$GW/nowhere"
-check "ambiguous path"         400 --path-as-is "$GW/orders/../admin"
-check "body too large"         413 --data-binary @tmp/big "$GW/orders/echo"
-check "chunked body too large" 413 -H 'Transfer-Encoding: chunked' --data-binary @tmp/big "$GW/orders/echo"
-check "slow backend"           504 "$GW/reports/delay?ms=3000"
-check "retry hides one failure" 200 "$GW/orders/fail?key=smoke&times=1"
+check_shutdown() {
+  kill "$gw_pid"
+  if wait "$gw_pid"; then echo "ok    clean shutdown"; else echo "FAIL  shutdown"; fail=1; fi
+}
 
-kill "$gw_pid"
-if wait "$gw_pid"; then echo "ok    clean shutdown"; else echo "FAIL  shutdown"; fail=1; fi
-exit $fail
+smoke_public() {
+  head -c 2000000 /dev/zero >tmp/big
+  check "forwards a request"      200 "$GW/orders/echo"
+  check "unknown path"            404 "$GW/nowhere"
+  check "ambiguous path"          400 --path-as-is "$GW/orders/../admin"
+  check "path differs only by case" 400 "$GW/Orders/echo"
+  check "body too large"          413 --data-binary @tmp/big "$GW/orders/echo"
+  check "chunked body too large"  413 -H 'Transfer-Encoding: chunked' --data-binary @tmp/big "$GW/orders/echo"
+  check "slow backend"            504 "$GW/reports/delay?ms=3000"
+  check "retry hides one failure" 200 "$GW/orders/fail?key=smoke&times=1"
+  check_shutdown
+}
+
+smoke_access() {
+  local tok admin i id
+  tok=$(token orders:read) admin=$(token "orders:read admin")
+  check "no credential"           401 "$GW/orders/echo"
+  check "wrong key"               401 -H "X-API-Key: ${KEY%????}aaaa" "$GW/orders/echo"
+  check "API key"                 200 -H "X-API-Key: $KEY" "$GW/orders/echo"
+  check "access token"            200 -H "Authorization: Bearer $tok" "$GW/orders/echo"
+  check "altered token"           401 -H "Authorization: Bearer ${tok%????}AAAA" "$GW/orders/echo"
+  check "key and token together"  400 -H "X-API-Key: $KEY" -H "Authorization: Bearer $tok" "$GW/orders/echo"
+  check "missing scope"           403 -H "Authorization: Bearer $tok" "$GW/admin/echo"
+  check "has the scope"           200 -H "Authorization: Bearer $admin" "$GW/admin/echo"
+  HOST=api.globex.test check "another tenant's key" 401 -H "X-API-Key: $KEY" "$GW/orders/echo"
+  HOST=api.globex.test check "own tenant's key" 200 -H "X-API-Key: $GLOBEX_KEY" "$GW/orders/echo"
+  check "public route"            200 "$GW/status/ok"
+  check "backend is cloud metadata" 502 "$GW/metadata/ok"
+  for i in 1 2 3; do curl -s -o /dev/null -H 'Host: api.acme.test' -H "X-API-Key: $KEY" "$GW/limited/ok"; done
+  check "over the rate limit"     429 -H "X-API-Key: $KEY" "$GW/limited/ok"
+  grep -qi '^retry-after: [1-9]' tmp/headers || { echo "FAIL  no Retry-After"; fail=1; }
+  id=${KEY#gwk_}; id=${id%%_*}
+  bin/gatewayctl key-revoke -tenant acme -key "$id" 2>>tmp/ctl.log
+  sleep 10 # a revoked key may stay in the cache this long
+  check "revoked key"             401 -H "X-API-Key: $KEY" "$GW/orders/echo"
+  check_shutdown
+}
+
+case "${1:-run}" in
+run)
+  start_public
+  echo "Try: curl -i -H 'Host: api.acme.test' $GW/orders/echo"
+  tail -f -n +1 tmp/gateway.log & started $!
+  wait "$gw_pid" ;;
+access)
+  start_access
+  echo "Try: curl -i -H 'Host: api.acme.test' -H 'X-API-Key: $KEY' $GW/orders/echo"
+  tail -f -n +1 tmp/gateway.log & started $!
+  wait "$gw_pid" ;;
+smoke)
+  start_public; smoke_public; stop
+  start_access; smoke_access
+  exit $fail ;;
+attack)
+  start_access
+  ATTACK_TARGET=127.0.0.1:8080 go test -count=1 -tags attack ./internal/attack ${ATTACK_FLAGS:-} ;;
+*) echo "usage: $0 run|access|smoke|attack" >&2; exit 2 ;;
+esac

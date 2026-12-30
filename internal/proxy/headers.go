@@ -3,6 +3,8 @@ package proxy
 import (
 	"net/http"
 	"strings"
+
+	"github.com/Jason-Lukose/secure-api-gateway/internal/identity"
 )
 
 // Backends commonly trust these headers to say who the caller is or what they
@@ -21,6 +23,38 @@ var (
 	}
 	identityPrefixes = []string{"x-forwarded", "x-original-", "x-auth-request-", "x-envoy-", "x-gateway-"}
 )
+
+// IsCredentialHeader reports whether name, in any spelling, is where a caller
+// puts an API key or a token.
+func IsCredentialHeader(name string) bool {
+	n := plainName(name)
+	return n == "authorization" || n == "x-api-key"
+}
+
+// dropAPIKeys removes API keys on every route. Some partners send their key with
+// each call, public or not. Authorization stays on public routes, because the
+// backend may do its own sign-in there.
+func dropAPIKeys(h http.Header) {
+	for name := range h {
+		if plainName(name) == "x-api-key" {
+			delete(h, name)
+		}
+	}
+}
+
+// setClient replaces the caller's credential with who the gateway found them to
+// be, so a backend cannot reuse the credential elsewhere (S-04).
+func setClient(h http.Header, c identity.Client) {
+	for name := range h {
+		if IsCredentialHeader(name) {
+			delete(h, name)
+		}
+	}
+	h.Set("X-Gateway-Auth-Method", string(c.Method))
+	h.Set("X-Gateway-Tenant", c.Tenant)
+	h.Set("X-Gateway-Client", c.ID)
+	h.Set("X-Gateway-Scopes", strings.Join(c.Scopes, " "))
+}
 
 func stripIdentityHeaders(h http.Header) {
 	for name := range h {
