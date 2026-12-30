@@ -135,6 +135,47 @@ Changes from the plan: `pgx` is 5.12.0, because `goose` needs it. `jwkset` is us
 - Adding these Go modules: `golang-jwt`, `keyfunc`, `pgx` 5.11.0, `go-redis` 9.24.1, `goose` 3.30.2, and `sqlc` 1.32.0 as a tool.
 - Branches, pushes, and pull requests as before. I ask before merging into `main`.
 
+## Milestone 3: Webhooks and SDKs
+
+Status: started on 2026-12-30 on branch `webhooks`. Jason asked to keep moving through the milestones and to hold all quizzes until the end of the project.
+
+**Goal:** a partner can receive signed events that survive failures, and a new developer can use the gateway from public docs and an SDK. This completes the MVP.
+
+**Requirements covered:** S-17 to S-26, except that S-21's notice "in the console" waits for the console (M4). Until then the API shows why an endpoint is off.
+
+### Design choices
+
+| Choice | Decision | Downside accepted |
+|---|---|---|
+| Wire format | Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), not our own | We follow someone else's names |
+| Who receives | The company's backend addresses each event to one client | No broadcast; the backend loops over its partners |
+| Queue | Postgres rows claimed with `SKIP LOCKED` and a lease | Slower than a real queue, but one less service, and the event and its deliveries are saved together |
+| Promise | At least once, in no fixed order | Partners must drop repeats by event ID |
+| Worker | A separate program with its own database role | One more thing to run. The public gateway can never read signing secrets |
+| Secrets at rest | Sealed with AES-256-GCM; the key comes from the environment (Secret Manager in M4) | Losing that key means every partner must rotate |
+| Webhook API | Under `/_gateway/v1` on each tenant's host, with API keys only | Token clients cannot manage webhooks: the same name in a token and a key can mean two different clients |
+| Redirects | Never followed; counted as a failure | A partner who moves must update the URL |
+| Retries | 8 tries over about 15 hours, with random spread | An endpoint down for a weekend needs a manual replay |
+| SDKs | No runtime dependencies; not published to npm or PyPI | Installed from this repository for now |
+
+### Tasks
+
+| # | Task | Proof | Needs |
+|---|---|---|---|
+| 3.0 | Threats, schema, shared types, OpenAPI document | `make lint`; the document validates | - |
+| 3.1 | Store: endpoints, secrets, events, deliveries, claiming | `go test -race -run 'TestS13_\|TestS18_\|TestS19_\|TestS21_' ./internal/store` | 3.0 |
+| 3.2 | Signing, sealing, URL rules, delivery worker | `go test -race ./internal/webhook ./cmd/webhookworker` | 3.0 |
+| 3.3 | Webhook API behind `/_gateway/v1` | `go test -race ./internal/platform ./internal/gateway`, including a check against the OpenAPI document | 3.0 |
+| 3.4 | TypeScript SDK | `npm test` in `sdk/typescript` | 3.0 |
+| 3.5 | Python SDK | `python -m unittest` in `sdk/python` | 3.0 |
+| 3.6 | Assemble; smoke and attack tests for webhooks | `make smoke`, `make attack` | 3.1 to 3.3 |
+| 3.7 | Quick start, then a sample partner app by an agent that may read only the public docs and SDK | `make partner-demo` | 3.4 to 3.6 |
+| 3.8 | Independent review, fixes, ADRs | `make acceptance`; no threat still planned | 3.7 |
+
+3.1 to 3.5 run at the same time, one folder each.
+
+New tools: TypeScript 7.1.2 and `@types/node` for building the SDK only. Python 3.12 is what is installed; CI also tests 3.15.
+
 ## Versions checked on 2026-12-29
 
 | Tool | Current stable | Plan |
