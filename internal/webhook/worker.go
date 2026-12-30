@@ -11,6 +11,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -45,7 +47,7 @@ const (
 )
 
 // retryWaits[n-1] is the wait after failed try n. There is none after try 8.
-var retryWaits = [...]time.Duration{
+var retryWaits = [MaxTries - 1]time.Duration{
 	5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute,
 	time.Hour, 4 * time.Hour, 10 * time.Hour,
 }
@@ -190,8 +192,8 @@ func (w *Worker) handle(ctx context.Context, j Job) {
 	w.finishHealth.ok(w.log, "finish")
 }
 
-// attempt sends the event once. reason explains an internal outcome to the
-// operator; it is our own fixed text.
+// attempt sends the event once. reason explains the outcome to the
+// operator where the partner must not see it or cannot act on it; it is our own fixed text.
 func (w *Worker) attempt(ctx context.Context, log *slog.Logger, j Job) (status int, outcome Outcome, reason string) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -225,7 +227,13 @@ func (w *Worker) attempt(ctx context.Context, log *slog.Logger, j Job) (status i
 
 	resp, err := w.rt.RoundTrip(req)
 	if err != nil {
-		return 0, outcomeOf(err), ""
+		outcome := outcomeOf(err)
+		if outcome == OutcomeBlocked && !addressURL(j.URL) {
+			// Partners must not learn which names exist inside our network, so this
+			// looks like a name that does not resolve. Our log has the reason.
+			return 0, OutcomeConnection, "the name leads to a blocked address"
+		}
+		return 0, outcome, ""
 	}
 	// Never read: the status is all we need, and the body could be endless.
 	_ = resp.Body.Close()
@@ -258,6 +266,16 @@ func (w *Worker) sign(j Job, at time.Time) (string, error) {
 		signatures = append(signatures, signature)
 	}
 	return strings.Join(signatures, " "), nil
+}
+
+// addressURL reports whether the URL names an IP address, not a host name.
+func addressURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	_, err = netip.ParseAddr(u.Hostname())
+	return err == nil
 }
 
 // outcomeOf turns a transport error into a fixed code. The error text, which may

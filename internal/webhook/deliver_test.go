@@ -213,9 +213,18 @@ func TestS20_WebhookCannotReachPrivateAddresses(t *testing.T) {
 		"http://169.254.169.254/latest/meta-data", "http://10.0.0.1/",
 	} {
 		r := deliver(t, guarded, testJob(t, url))
-		if r.Outcome != OutcomeBlocked || r.StatusCode != 0 || r.Retry == 0 {
+		want := OutcomeBlocked
+		if strings.Contains(url, "localhost") {
+			// A blocked name must look like one that does not exist, or the attempt
+			// log would show partners which names our network knows (T-53).
+			want = OutcomeConnection
+		}
+		if r.Outcome != want || r.StatusCode != 0 || r.Retry == 0 {
 			t.Errorf("%s: %+v", url, r)
 		}
+	}
+	if !strings.Contains(logs.String(), "the name leads to a blocked address") {
+		t.Error("our own log should hold the reason")
 	}
 	// A proxy would connect for us, out of the guard's sight.
 	if guarded.rt.(*http.Transport).Proxy != nil {
