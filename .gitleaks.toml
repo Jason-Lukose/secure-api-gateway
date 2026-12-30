@@ -10,3 +10,23 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^[A-Z2-7]{26}$''']
 paths = ['''(^|/)tmp/[^/]+\.log$''']
+
+[[allowlists]]
+description = "Exact made-up values in tests and examples; the first is the published Standard Webhooks example"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  '''^whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''',
+  '''^whsec_c3ludGhldGljLXRlc3Qta2V5LW5vdC1hLXNlY3JldCE=$''',
+  '''^c2hvcnQta2V5LW5vdC0zMi1ieXRlcw==$''',
+  '''^gk_synthetic_test_key_0123456789$''',
+  '''^shipped-ord_123$''',
+]
+
+[[allowlists]]
+description = "One-hour keys for the local demo, in a folder Git ignores"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^gwk_[a-z2-7]{16}_[a-z2-7]{52}$''']
+paths = ['''(^|/)tmp/partner\.env$''']
