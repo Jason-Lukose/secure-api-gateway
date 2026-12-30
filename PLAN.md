@@ -74,7 +74,9 @@ Run `make acceptance`, show the real output, quiz Jason on the design choices ab
 
 ## Milestone 2: Access
 
-Status: **waiting for approval**. Only the [threat model](docs/THREAT_MODEL.md) is written.
+Status: approved on 2026-12-29. Tasks 2.0 to 2.11 are built on branch `access`. **Task 2.12 is not finished:** the independent review, its fixes, and the final `make acceptance` are still to do.
+
+Changes from the plan: `pgx` is 5.12.0, because `goose` needs it. `jwkset` is used directly instead of `keyfunc` (ADR 9).
 
 **Goal:** every protected route knows which tenant and client is calling, checks what they may do, and limits how much they may send, across several gateway instances.
 

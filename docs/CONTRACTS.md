@@ -91,7 +91,7 @@ var ErrBlocked error
 func New(allowPrivate []netip.Prefix) *Guard
 func ParseAllowList(s string) ([]netip.Prefix, error)                      // comma-separated CIDRs
 func (*Guard) Dialer(timeout time.Duration) *net.Dialer                    // checks the resolved IP in ControlContext, at connect time
-func (*Guard) HTTPClient(timeout time.Duration, maxBody int64) *http.Client // no redirects, no proxy, body capped
+func (*Guard) HTTPClient(timeout time.Duration, maxBody int64, roots *x509.CertPool) *http.Client // no redirects, no proxy, body capped; nil roots: the system's
 
 // internal/apikey. Format: gwk_<16 lower-case base32 chars>_<52 lower-case base32 chars, 256 random bits>
 type New struct { ID, Plaintext string; Hash [32]byte }
@@ -115,4 +115,4 @@ func (*Verifier) Close()
 func LimitListener(ln net.Listener, max int) net.Listener
 ```
 
-Order for one request: route match (chooses the tenant) -> limit failed attempts by address -> authenticate -> scopes -> rate limit -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.
+Order for one request: route match (chooses the tenant) -> refuse an address with too many failed attempts -> authenticate -> scopes -> rate limit -> remove credentials and add `X-Gateway-*` -> body limit -> proxy.

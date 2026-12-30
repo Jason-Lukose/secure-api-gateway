@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -67,6 +67,10 @@ bench: ## Measure added latency (needs k6 and make up; RATE, DURATION, RUNS can 
 fuzz: ## Fuzz the router for 30 seconds
 	go test -run '^$$' -fuzz=FuzzMatch -fuzztime=30s ./internal/router
 
-acceptance: ## Run every Milestone 1 check except the benchmark
-	$(MAKE) -j lint test vuln secrets smoke TESTFLAGS=-count=1
+stack: ## Run the smoke checks, then the attack tests
+	./scripts/local.sh smoke
+	./scripts/local.sh attack
+
+acceptance: up ## Run every check except the benchmarks
+	$(MAKE) -j lint test vuln secrets stack TESTFLAGS=-count=1
 	$(MAKE) fuzz

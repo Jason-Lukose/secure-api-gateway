@@ -5,26 +5,29 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 2 (Access) - threat model and plan written, waiting for approval. No Milestone 2 code yet. Milestone 1 is merged.
+Milestone: 2 (Access) - built on branch `access`, not reviewed, not pushed. Milestone 1 is merged.
 Done: routing, limits, streaming proxy, budgeted retries, request IDs, CI, baseline benchmark, adversarial review.
-Next: approval of the Milestone 2 plan, then task 2.1.
+Also done on `access`: sign-in, tenant isolation, shared rate limits, address guard, route reload, attack tests, benchmarks.
+Next: finish task 2.12 (independent review, fixes, `make acceptance`), open the pull request, quiz Jason, ask before merging.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
 - A backend that sends extra bytes can affect other callers of the same route (ADR 7).
-- No limit on total connections. Backends that ignore letter case in paths may read a route differently. Both go in the threat model.
+- Limits by address are wrong behind a load balancer (T-49). No connection cap per address (T-19).
 - G-16 demo GIF and G-17 video are not made.
 
 ## Commands
 - Setup: `make setup`
 - Run: `make run`
-- Test: `make test` (`make smoke` for the running programs, `make fuzz` for the router)
+- Containers: `make up` (tests, smoke, and attack need them)
+- Run with sign-in: `make access`
+- Test: `make test` (`make smoke` for the running programs, `make attack` to attack them, `make fuzz` for the router)
 - Lint: `make lint`
-- Benchmark: `make bench` (run nothing else at the same time)
-- All Milestone 1 checks: `make acceptance`
+- Benchmark: `make bench`, `make bench-limits` (run nothing else at the same time)
+- All checks: `make acceptance`
 - Tear down: `make down` stops leftover local processes. Cloud teardown arrives in Milestone 4.
 
 ## Architecture
-Request flow: listener limits -> request ID, log, trace -> route match -> policy -> body limit -> proxy with retry -> backend.
+Request flow: listener limits -> request ID, log, trace -> route match (host chooses tenant) -> sign-in -> scopes -> rate limit -> body limit -> proxy with retry -> backend.
 
 - `cmd/gateway`: starts the server, handles shutdown
 - `cmd/samplebackend`: test backend that can be slow, fail, or stream
@@ -33,7 +36,13 @@ Request flow: listener limits -> request ID, log, trace -> route match -> policy
 - `internal/server`: listener timeouts and size limits
 - `internal/observe`: request IDs, logs, traces
 - `internal/proxy`: forwarding, header rules, connection reuse, retries
+- `internal/token`, `internal/apikey`: check tokens and keys; both give an `internal/identity` client
+- `internal/ratelimit`: token bucket in Redis, with a local fallback
+- `internal/store`: Postgres, migrations, row-level security
+- `internal/netguard`: blocks private addresses when connecting
 - `internal/gateway`: joins the steps above
+- `internal/attack`: attack tests (build tag `attack`)
+- `cmd/gatewayctl`: operator tool. `cmd/sampleissuer`: local token issuer
 - `internal/apierr`: the gateway's own error responses
 - `config/routes.yaml`: local demo routes
 - `scripts/local.sh`: behind `make run` and `make smoke`
@@ -81,6 +90,12 @@ A **client** is a partner application that calls a tenant's API.
 - [5. Separate timeouts](docs/adr/0005-separate-timeouts.md)
 - [6. Gateway generates request IDs](docs/adr/0006-gateway-generates-request-ids.md)
 - [7. Reuse backend connections](docs/adr/0007-reuse-backend-connections.md)
+- [8. The host chooses the tenant](docs/adr/0008-host-chooses-the-tenant.md)
+- [9. Token checks](docs/adr/0009-token-checks.md)
+- [10. API keys](docs/adr/0010-api-keys.md)
+- [11. Row-level security](docs/adr/0011-row-level-security.md)
+- [12. Rate limits in Redis](docs/adr/0012-rate-limits-in-redis.md)
+- [13. Check addresses when connecting](docs/adr/0013-check-addresses-when-connecting.md)
 
 Also decided: public GitHub repository, $0 cloud budget.
 
@@ -88,3 +103,5 @@ Also decided: public GitHub repository, $0 cloud budget.
 | Metric | Value | Date | Raw output |
 |---|---|---|---|
 | Added latency at p95, 1,000 requests/sec, one laptop, no TLS | 0.209 ms | 2026-12-29 | [baseline](docs/results/2026-12-29-baseline-2a90c34/README.md) |
+| Same, with API key, scope, and Redis limit | 0.647 ms | 2026-12-29 | [access](docs/results/2026-12-29-access-34eae8a/README.md) |
+| Limit error across three instances, 30 s | at most 0.07% | 2026-12-29 | [limits](docs/results/2026-12-29-limits-54a8bec/README.md) |
