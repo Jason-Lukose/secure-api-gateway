@@ -1,6 +1,6 @@
 # Plan
 
-Status: **waiting for approval**. Nothing below has been built.
+Status: Milestone 1 was approved and built on 2026-12-29. Changes from the plan: assembly lives in `internal/gateway`, and Go's own hidden retries are turned off instead of counted (ADR 4).
 
 ## Milestone 1: Proxy
 

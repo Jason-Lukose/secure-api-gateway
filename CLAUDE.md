@@ -5,35 +5,40 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 1 (Proxy) - planned, waiting for approval. No code exists yet.
-Done: requirements read, tool versions checked (2026-12-29), PLAN.md written.
-Next: approval of PLAN.md, then task 1.0.
-Known issues: none.
+Milestone: 1 (Proxy) - built, waiting for Jason's review and quiz. Milestone 2 (Access) has not started.
+Done: routing, limits, streaming proxy, budgeted retries, request IDs, CI, baseline benchmark, adversarial review.
+Next: Milestone 2. The threat model comes first (S-31).
+Known issues:
+- Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
+- A backend that sends extra bytes can affect other callers of the same route (ADR 7).
+- No limit on total connections. Backends that ignore letter case in paths may read a route differently. Both go in the threat model.
+- G-16 demo GIF and G-17 video are not made.
 
 ## Commands
-None work yet. Milestone 1 creates these targets; remove "(planned)" only after the command has been run.
-
-- Setup: `make setup` (planned)
-- Run: `make run` (planned)
-- Test: `make test` (planned)
-- Lint: `make lint` (planned)
-- Benchmark: `make bench` (planned)
-- Tear down: `make down` (planned; stops local processes. Cloud teardown arrives in Milestone 4)
+- Setup: `make setup`
+- Run: `make run`
+- Test: `make test` (`make smoke` for the running programs, `make fuzz` for the router)
+- Lint: `make lint`
+- Benchmark: `make bench` (run nothing else at the same time)
+- All Milestone 1 checks: `make acceptance`
+- Tear down: `make down` stops leftover local processes. Cloud teardown arrives in Milestone 4.
 
 ## Architecture
-Planned for Milestone 1. Update when the code lands.
-
-Request flow: listener limits -> request ID -> access log and trace -> route match -> policy check -> body limit -> proxy with retry -> backend.
+Request flow: listener limits -> request ID, log, trace -> route match -> policy -> body limit -> proxy with retry -> backend.
 
 - `cmd/gateway`: starts the server, handles shutdown
 - `cmd/samplebackend`: test backend that can be slow, fail, or stream
-- `internal/config`: loads and validates the route file into an immutable snapshot
+- `internal/config`: loads and validates the route file into a read-only snapshot
 - `internal/router`: host and path matching
-- `internal/proxy`: forwarding, header rules, connection reuse, retries
 - `internal/server`: listener timeouts and size limits
 - `internal/observe`: request IDs, logs, traces
+- `internal/proxy`: forwarding, header rules, connection reuse, retries
+- `internal/gateway`: joins the steps above
+- `internal/apierr`: the gateway's own error responses
+- `config/routes.yaml`: local demo routes
+- `scripts/local.sh`: behind `make run` and `make smoke`
 - `bench/`: load test and result summary
-- `docs/adr/`, `docs/results/`, `docs/ACCEPTANCE.md`
+- `docs/`: ADRs, results, `ACCEPTANCE.md`, `CONTRACTS.md`
 
 A **tenant** is a company that exposes APIs through the gateway. It owns its routes, partner clients, keys, webhook endpoints, and console users.
 A **client** is a partner application that calls a tenant's API.
@@ -58,6 +63,7 @@ A **client** is a partner application that calls a tenant's API.
 ## Conventions
 - Go: standard library first. Add a dependency only when an ADR or PLAN.md names it. Pin tools in `go.mod`.
 - Errors: wrap with `%w`. Clients get a stable JSON code and the request ID, never internal details.
+- Tests must be able to fail: undo the fix in a scratch copy and check that the test notices.
 - Proxy hook: use `ReverseProxy.Rewrite`. `Director` is deprecated and lets a caller strip headers it added.
 - Tests: table tests next to the code, run with `-race`. Name the requirement in the test, for example `TestS04_...`. Attack tests are written with the feature, not saved for Milestone 5.
 - Every MUST maps to a test or manual check in `docs/ACCEPTANCE.md` (G-04).
@@ -66,11 +72,17 @@ A **client** is a partner application that calls a tenant's API.
 - Workflow: one milestone at a time. At the end, run the acceptance checks, show real output, quiz Jason, update this file, then stop for approval.
 
 ## Decisions
-No ADRs yet. Chosen by Jason on 2026-12-29, to be written up as ADRs in Milestone 1:
-- A tenant is an API company, not a partner.
-- Routes come from a validated YAML file in Milestone 1, then Postgres in Milestone 2 behind the same interface.
-- Public GitHub repository.
-- $0 cloud budget.
+- [1. A tenant is an API company](docs/adr/0001-tenant-is-an-api-company.md)
+- [2. Route file, then Postgres](docs/adr/0002-route-file-then-postgres.md)
+- [3. ReverseProxy with Rewrite](docs/adr/0003-reverseproxy-with-rewrite.md)
+- [4. Retries with a budget](docs/adr/0004-retries-with-a-budget.md)
+- [5. Separate timeouts](docs/adr/0005-separate-timeouts.md)
+- [6. Gateway generates request IDs](docs/adr/0006-gateway-generates-request-ids.md)
+- [7. Reuse backend connections](docs/adr/0007-reuse-backend-connections.md)
+
+Also decided: public GitHub repository, $0 cloud budget.
 
 ## Measured results
-None yet.
+| Metric | Value | Date | Raw output |
+|---|---|---|---|
+| Added latency at p95, 1,000 requests/sec, one laptop, no TLS | 0.209 ms | 2026-12-29 | [baseline](docs/results/2026-12-29-baseline-2a90c34/README.md) |
