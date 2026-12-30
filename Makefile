@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: help setup build fmt lint test vuln secrets
+.PHONY: run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -12,6 +12,15 @@ setup: ## Download pinned dependencies and tools
 
 build: ## Build both programs into bin/
 	go build -o bin/ ./cmd/...
+
+run: ## Start the gateway and sample backend (Ctrl-C stops both)
+	./scripts/local.sh run
+
+down: ## Stop leftover local processes started from bin/
+	-pkill -f '^bin/(gateway|samplebackend)'
+
+smoke: ## Start everything, check main behaviours, stop
+	./scripts/local.sh smoke
 
 fmt: ## Format the code
 	$(TOOL) golangci-lint fmt

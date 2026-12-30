@@ -58,3 +58,11 @@ routes:
       response_idle: 30s
       total: 60s
 ```
+
+Notes learned while building:
+
+- The defaults are checked together with explicit values, so `total: 5s` also needs a `first_byte` of 5s or less.
+- `listen` is required and must be loopback. `id` and `tenant` are lower case: letters, digits, `-`, `_`.
+- Every `ResponseWriter` wrapper needs an `Unwrap` method, or read deadlines cannot be set and body reads fail.
+- `Match` returns a pointer to the router's own copy of a route. Treat it as read-only and look routes up by ID.
+- `net/http` answers malformed requests and oversized headers (400, 431) before any handler runs. Those responses have no request ID.

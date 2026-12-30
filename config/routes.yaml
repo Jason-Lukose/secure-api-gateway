@@ -1,0 +1,17 @@
+# Local demo routes. Every route must name a policy; there is no default.
+listen: 127.0.0.1:8080
+routes:
+  - id: acme-orders
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /orders
+    policy: public
+    backend: http://127.0.0.1:9001
+  - id: acme-reports
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /reports
+    policy: public
+    backend: http://127.0.0.1:9001
+    timeouts:
+      first_byte: 500ms
