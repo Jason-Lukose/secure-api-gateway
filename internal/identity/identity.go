@@ -43,6 +43,8 @@ var (
 	// ErrUnavailable means the credential could not be checked, for example
 	// because Postgres or the key server is down. Callers get a 503.
 	ErrUnavailable = errors.New("credential check unavailable")
+	// ErrNotCached means the check needs a lookup, which WithCacheOnly forbids.
+	ErrNotCached = errors.New("credential is not cached")
 	// ErrNotFound is returned by a KeyLookup when the tenant has no such key.
 	ErrNotFound = errors.New("key not found")
 )

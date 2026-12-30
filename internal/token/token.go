@@ -43,14 +43,6 @@ func NewVerifier(client *http.Client, log *slog.Logger) *Verifier {
 // Close drops idle connections to key servers.
 func (v *Verifier) Close() { v.client.CloseIdleConnections() }
 
-// claims are the parts of a token we read.
-type claims struct {
-	jwt.RegisteredClaims
-	Scope    string `json:"scope"`
-	ClientID string `json:"client_id"`
-	AZP      string `json:"azp"`
-}
-
 // Verify checks raw against the rules of tenant. The tenant comes from the
 // request's host. Nothing in the token can change which keys or rules apply.
 func (v *Verifier) Verify(ctx context.Context, tenant config.Tenant, raw string) (identity.Client, error) {
@@ -62,7 +54,9 @@ func (v *Verifier) Verify(ctx context.Context, tenant config.Tenant, raw string)
 		return identity.Client{}, invalid("token is too long")
 	}
 
-	var c claims
+	// A map, not a struct: Go fills struct fields from names in any letter case,
+	// so a claim called "Scope" would replace the real "scope".
+	c := jwt.MapClaims{}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods(iss.Algorithms), // checked before any key is looked up
 		jwt.WithIssuer(iss.URL),
@@ -71,7 +65,7 @@ func (v *Verifier) Verify(ctx context.Context, tenant config.Tenant, raw string)
 		jwt.WithLeeway(clockDifference),
 		jwt.WithStrictDecoding(),
 	)
-	_, err := parser.ParseWithClaims(raw, &c, func(t *jwt.Token) (any, error) {
+	_, err := parser.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
 		if err := checkHeader(t.Header, iss.AllowPlainJWTType); err != nil {
 			return nil, err
 		}
@@ -89,23 +83,26 @@ func (v *Verifier) Verify(ctx context.Context, tenant config.Tenant, raw string)
 		return key.key, nil
 	})
 	if errors.Is(err, identity.ErrUnavailable) {
-		v.log.WarnContext(ctx, "cannot check token", "tenant", tenant.ID, "error", err.Error())
-		return identity.Client{}, identity.ErrUnavailable
+		return identity.Client{}, err
+	}
+	if errors.Is(err, identity.ErrNotCached) {
+		return identity.Client{}, identity.ErrNotCached
 	}
 	if err != nil {
 		return identity.Client{}, fmt.Errorf("%w: %w", identity.ErrInvalid, err)
 	}
 
-	id := c.ClientID
+	id, _ := c["client_id"].(string)
 	if id == "" && iss.AllowPlainJWTType {
-		id = c.AZP // where providers that predate RFC 9068 put it
+		id, _ = c["azp"].(string) // where providers that predate RFC 9068 put it
 	}
 	// The ID and scopes are sent to the backend in headers, so allow only
 	// characters that are safe there.
 	if !printable(id) {
 		return identity.Client{}, invalid("missing or unusable client_id")
 	}
-	scopes := strings.Fields(c.Scope)
+	scope, _ := c["scope"].(string)
+	scopes := strings.Fields(scope)
 	if !slices.ContainsFunc(scopes, func(s string) bool { return !config.ValidScope(s) }) {
 		return identity.Client{Tenant: tenant.ID, ID: id, Scopes: scopes, Method: identity.MethodToken}, nil
 	}
@@ -120,7 +117,7 @@ func (v *Verifier) cache(tenant, url string) *keyCache {
 	defer v.mu.Unlock()
 	c := v.caches[tenant]
 	if c == nil || c.url != url {
-		c = &keyCache{url: url, client: v.client}
+		c = &keyCache{tenant: tenant, url: url, client: v.client, log: v.log}
 		v.caches[tenant] = c
 	}
 	return c

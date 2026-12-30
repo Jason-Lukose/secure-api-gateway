@@ -63,20 +63,24 @@ type issuer struct {
 	delay   time.Duration
 	fetches atomic.Int32
 	urls    []string
+	status  int // 0 means 200
 }
 
 func (s *issuer) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.fetches.Add(1)
 	s.mu.Lock()
 	s.urls = append(s.urls, r.URL.String())
-	fail, delay := s.fail, s.delay
+	fail, delay, status := s.fail, s.delay, max(s.status, 0)
+	if status == 0 {
+		status = 200
+	}
 	body := must(json.Marshal(map[string]any{"keys": s.keys}))
 	s.mu.Unlock()
 	time.Sleep(delay)
 	if fail {
 		return nil, errors.New("key server is down")
 	}
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
 }
 
 func (s *issuer) set(f func()) { s.mu.Lock(); defer s.mu.Unlock(); f() }
@@ -231,7 +235,9 @@ func TestS08_TokenCannotChooseItsKey(t *testing.T) {
 		"no kid": {"kid": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			wantInvalid(t, v, tenant, sign(edit{method: jwt.SigningMethodRS256, key: otherRSA, header: h}))
+			if c, err := v.Verify(t.Context(), tenant, sign(edit{method: jwt.SigningMethodRS256, key: otherRSA, header: h})); err == nil {
+				t.Errorf("accepted %+v", c)
+			}
 		})
 	}
 	for _, u := range s.urls {
@@ -328,10 +334,9 @@ func TestS09_RemovedKeyStopsWorking(t *testing.T) {
 		if err := verify(); err != nil {
 			t.Fatal(err)
 		}
-		s.set(func() { s.keys = s.keys[1:] })
-		time.Sleep(refreshAfter)
-		_ = verify() // starts the background refresh
-		synctest.Wait()
+		s.set(func() { s.keys, s.delay = s.keys[1:], time.Second })
+		// Nobody called for an hour less a minute. The first call must already fail.
+		time.Sleep(59 * time.Minute)
 		if err := verify(); !errors.Is(err, identity.ErrInvalid) {
 			t.Fatalf("withdrawn key still works: %v", err)
 		}
@@ -415,4 +420,89 @@ func TestS09_ChangingTheKeyURLDropsOldKeys(t *testing.T) {
 	tenant.Issuer = &moved
 	s.set(func() { s.keys = []map[string]any{rsaJWK("k2", &otherRSA.PublicKey)} })
 	wantInvalid(t, v, tenant, sign(edit{}))
+}
+
+func TestS08_ClaimNamesAreExact(t *testing.T) {
+	v, _, tenant := setup()
+	c, err := v.Verify(t.Context(), tenant, sign(edit{claims: map[string]any{"Scope": "admin", "SCOPE": "admin", "Client_ID": "partner-2"}}))
+	if err != nil || c.ID != "partner-1" || slices.Contains(c.Scopes, "admin") {
+		t.Errorf("a custom claim replaced a real one: %+v, %v", c, err)
+	}
+	wantInvalid(t, v, tenant, sign(edit{claims: map[string]any{"exp": time.Now().Add(-time.Hour).Unix(), "EXP": time.Now().Add(time.Hour).Unix()}}))
+	wantInvalid(t, v, tenant, sign(edit{claims: map[string]any{"aud": "billing", "Aud": "orders-api"}}))
+	wantInvalid(t, v, tenant, sign(edit{claims: map[string]any{"client_id": 7}}))
+}
+
+func TestS08_LongTokenRejectedEvenIfValid(t *testing.T) {
+	v, _, tenant := setup()
+	wantInvalid(t, v, tenant, sign(edit{claims: map[string]any{"padding": strings.Repeat("a", maxTokenBytes)}}))
+}
+
+func TestS08_CurveMustMatchAlgorithm(t *testing.T) {
+	if fits(publicKey{key: &ecKey.PublicKey}, "ES384") || !fits(publicKey{key: &ecKey.PublicKey}, "ES256") {
+		t.Error("a P-256 key must work with ES256 only")
+	}
+}
+
+func TestS09_BadKeyListsAreRefused(t *testing.T) {
+	good := rsaJWK("k1", &rsaKey.PublicKey)
+	encryption := rsaJWK("enc", &rsaKey.PublicKey)
+	encryption["use"] = "enc"
+	list := func(keys ...map[string]any) []byte { return must(json.Marshal(map[string]any{"keys": keys})) }
+	for name, body := range map[string][]byte{
+		"same ID twice": list(good, good), "too many": list(slices.Repeat([]map[string]any{encryption}, maxKeys+1)...),
+		"only an encryption key": list(encryption), "empty": list(), "not JSON": []byte("<html>"),
+	} {
+		if keys, err := parseKeys(body); err == nil {
+			t.Errorf("%s: accepted %v", name, keys)
+		}
+	}
+	v, s, tenant := setup()
+	s.status = 500
+	if _, err := v.Verify(t.Context(), tenant, sign(edit{})); !errors.Is(err, identity.ErrUnavailable) {
+		t.Errorf("an error page was used as a key list: %v", err)
+	}
+}
+
+func TestS09_NewKeyDuringPauseIsNotCalledInvalid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v, s, tenant := setup()
+		wantInvalid(t, v, tenant, unknown(1)) // junk uses up the fetch
+		s.set(func() { s.keys = append(s.keys, rsaJWK("k2", &otherRSA.PublicKey)) })
+		rotated := sign(edit{method: jwt.SigningMethodRS256, key: otherRSA, header: map[string]any{"kid": "k2"}})
+		if _, err := v.Verify(t.Context(), tenant, rotated); !errors.Is(err, identity.ErrUnavailable) {
+			t.Fatalf("got %v, want ErrUnavailable so that the caller tries again", err)
+		}
+		time.Sleep(fetchPause)
+		if _, err := v.Verify(t.Context(), tenant, rotated); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestS09_FetchFailureIsLoggedOnce(t *testing.T) {
+	v, s, tenant := setup()
+	var logs strings.Builder
+	v.log = slog.New(slog.NewTextHandler(&logs, nil))
+	s.fail = true
+	for i := range 100 {
+		_, _ = v.Verify(t.Context(), tenant, unknown(i))
+	}
+	if n := strings.Count(logs.String(), "\n"); n != 1 {
+		t.Errorf("%d log lines for one failed fetch", n)
+	}
+}
+
+func TestS09_CacheOnlyNeverFetches(t *testing.T) {
+	v, s, tenant := setup()
+	ctx := identity.WithCacheOnly(t.Context())
+	if _, err := v.Verify(ctx, tenant, sign(edit{})); !errors.Is(err, identity.ErrNotCached) || s.fetches.Load() != 0 {
+		t.Fatalf("%v after %d fetches", err, s.fetches.Load())
+	}
+	if _, err := v.Verify(t.Context(), tenant, sign(edit{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(ctx, tenant, sign(edit{})); err != nil {
+		t.Errorf("a known key was refused: %v", err)
+	}
 }
