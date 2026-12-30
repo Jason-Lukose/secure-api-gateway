@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -16,8 +16,17 @@ build: ## Build both programs into bin/
 run: ## Start the gateway and sample backend (Ctrl-C stops both)
 	./scripts/local.sh run
 
-down: ## Stop leftover local processes started from bin/
-	-pkill -f '^bin/(gateway|samplebackend)'
+up: ## Start local Postgres and Redis (needs Docker)
+	docker compose up -d --wait
+
+down: ## Stop local programs and containers; stored data is kept
+	-pkill -f '^bin/(gateway|samplebackend|sampleissuer)'
+	docker compose down
+
+db-check: ## Show the database versions and roles
+	docker compose exec -T postgres psql -U postgres -d gateway -Atc "select version()"
+	docker compose exec -T postgres psql -U postgres -Atc "select rolname, 'superuser=' || rolsuper, 'bypassrls=' || rolbypassrls from pg_roles where rolname like 'gateway%'"
+	docker compose exec -T redis redis-cli info server | grep redis_version
 
 smoke: ## Start everything, check main behaviours, stop
 	./scripts/local.sh smoke
