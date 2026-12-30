@@ -38,7 +38,7 @@ func Redis(t testing.TB) string {
 
 func mustReach(t testing.TB, addr string) {
 	t.Helper()
-	c, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatalf("%s is not reachable; run \"make up\" first: %v", addr, err)
 	}
