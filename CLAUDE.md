@@ -108,6 +108,12 @@ A **client** is a partner application that calls a tenant's API.
 - [16. Seal signing secrets](docs/adr/0016-seal-signing-secrets.md)
 - [17. Webhook API on the tenant's host](docs/adr/0017-webhook-api-on-the-tenant-host.md)
 - [18. Webhook retries and limits](docs/adr/0018-webhook-retries-and-limits.md)
+- [19. Console as its own program](docs/adr/0019-console-as-its-own-program.md)
+- [20. Console sign-in](docs/adr/0020-console-sign-in.md)
+- [21. Audit log with the change](docs/adr/0021-audit-log-in-the-same-transaction.md)
+- [22. Mutual TLS to backends](docs/adr/0022-mutual-tls-to-backends.md)
+- [23. Circuit breaker](docs/adr/0023-circuit-breaker.md)
+- [24. Traffic counts in Postgres](docs/adr/0024-traffic-counts-in-postgres.md)
 
 Also decided: public GitHub repository, $0 cloud budget.
 
