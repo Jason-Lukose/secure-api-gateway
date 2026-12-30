@@ -72,6 +72,67 @@ Run `make acceptance`, show the real output, quiz Jason on the design choices ab
 - Commits use a GitHub no-reply address, so a personal email is not published.
 - `PROJECT_REQUIREMENTS.md` stays out of the public repository, because it holds career notes and other projects.
 
+## Milestone 2: Access
+
+Status: **waiting for approval**. Only the [threat model](docs/THREAT_MODEL.md) is written.
+
+**Goal:** every protected route knows which tenant and client is calling, checks what they may do, and limits how much they may send, across several gateway instances.
+
+**Requirements covered:** S-08 to S-11, S-13 to S-16, S-31, the matching attack tests in S-32, and the address check from S-20 for backends and key servers.
+
+**Not in this milestone:** webhooks and SDKs (M3); console, SSO, and the audit log (M4). Tenants, routes, and keys are managed with a command-line tool until then.
+
+### Design choices to approve
+
+| Choice | Decision | Downside accepted |
+|---|---|---|
+| Which tenant is calling | Decided by the request's host only. Tokens and keys must then match that tenant | Each tenant needs its own host |
+| Token library | `golang-jwt` 5.4.0 with `keyfunc` 3.9.2. It handles signed tokens only, so there is less code to attack than in `jwx`, whose past advisories mostly involve features we do not need | Two libraries instead of one |
+| Token rules | Asymmetric algorithms only; `iss`, `aud`, `exp`, and scope always checked; `typ` must be `at+jwt` as RFC 9068 requires | Some issuers send `typ: JWT`, so a tenant can opt out. Audience still blocks ID tokens |
+| API key format | `gwk_<id>_<256-bit secret>` in the `X-API-Key` header only, stored as SHA-256 | A slow hash like bcrypt is unnecessary for random keys, but reviewers often ask why it is missing |
+| Revocation speed | Valid keys are cached for up to 10 seconds | A revoked key can work for 10 more seconds, in exchange for not querying Postgres on every request |
+| Credentials after the check | Removed. The backend gets `X-Gateway-Tenant`, `X-Gateway-Client`, and `X-Gateway-Scopes` | Backends that want the original token cannot have it. Backends must block direct calls until mutual TLS in M4 |
+| Tenant isolation | Tenant filter in every query, plus Postgres row-level security with a role that cannot bypass it | Slightly slower queries and more setup |
+| Rate limit method | Token bucket in one Redis script, using Redis's clock | A client may burst up to its bucket size, then gets the steady rate |
+| Redis is down | Each route is `strict` (503) or `local` (small per-instance limit). Default: `strict` for any method that changes data | With three instances, `local` allows three times the small limit |
+| Postgres is down | Keep serving the last good routes and cached keys; new keys fail with 503 | Changes do not arrive during an outage |
+| Address check | Blocks private addresses at connection time. An operator setting, never a tenant one, allows named ranges for local work | One more setting that would be dangerous in production. The gateway logs a warning when it is on |
+| Test token issuer | A small local program built on the same library, instead of Keycloak | Does not prove we work with a real provider. Checking one is a manual step |
+
+### Tasks
+
+| # | Task | Proof | Needs |
+|---|---|---|---|
+| 2.0 | Threat model | `make check-threats`; Jason's review | - |
+| 2.1 | Docker Compose with Postgres 18.7 and Redis 8.12.2, CI services, shared types for client identity and policy | `make up && make db-check`; CI green | approval |
+| 2.2 | Schema, migrations, limited role, row-level security, generated queries | `go test -race -run TestS13_ ./internal/store` | 2.1 |
+| 2.3 | Address guard: checks the IP being dialed, with an operator-only exception | `go test -race -run TestS20_ ./internal/netguard` | 2.1 |
+| 2.4 | Token checks and key cache | `go test -race -run 'TestS08_\|TestS09_' ./internal/token` | 2.1, 2.3 |
+| 2.5 | API keys: create, hash, check, expire, revoke | `go test -race -run TestS10_ ./internal/apikey` | 2.1 |
+| 2.6 | Rate limiter: Redis script, local fallback, `Retry-After` | `go test -race -run 'TestS14_\|TestS15_\|TestS16_' ./internal/ratelimit` | 2.1 |
+| 2.7 | Small gaps from the threat model: connection cap (T-19), letter case in paths (T-14) | `go test -race -run 'TestS02_ConnectionCap\|TestS01_Case' ./internal/...` | 2.1 |
+| 2.8 | `gatewayctl` for tenants, routes, clients, and keys; sample token issuer | `go test -race ./cmd/gatewayctl/... ./cmd/sampleissuer/...` | 2.2, 2.5 |
+| 2.9 | Assemble: routes from Postgres with live reload, authenticate, authorize, limit, remove credentials | `make smoke` with 200, 401, 403, and 429 cases | 2.2 to 2.8 |
+| 2.10 | Attack tests against the running stack | `make attack` | 2.9 |
+| 2.11 | Limit accuracy across three instances; benchmark again and compare with M1 | `make bench-limits` within 1%; `make bench` | 2.9 |
+| 2.12 | Independent review, fixes, ADRs, docs | `make acceptance`; no threat still marked planned for M2 | 2.10, 2.11 |
+
+"Within 1%" is measured on the steady rate after the first burst, over at least 30 seconds and three runs.
+
+### Parallel work
+
+1. **Alone:** 2.1.
+2. **Five at once, one folder each:** 2.2, 2.3, 2.5, 2.6, 2.7.
+3. **Two at once:** 2.4 and 2.8.
+4. **Alone:** 2.9, then 2.10. Then 2.11 with nothing else running.
+5. **Review:** as in Milestone 1, by an agent that did not write the code.
+
+### What approval allows
+
+- Pulling the official `postgres:18.7` and `redis:8.12.2` images from Docker Hub.
+- Adding these Go modules: `golang-jwt`, `keyfunc`, `pgx` 5.11.0, `go-redis` 9.24.1, `goose` 3.30.2, and `sqlc` 1.32.0 as a tool.
+- Branches, pushes, and pull requests as before. I ask before merging into `main`.
+
 ## Versions checked on 2026-12-29
 
 | Tool | Current stable | Plan |
