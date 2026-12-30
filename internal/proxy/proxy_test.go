@@ -38,7 +38,7 @@ func testRoute(t *testing.T, backend string) config.Route {
 func startGateway(t *testing.T, route config.Route) (*httptest.Server, *Proxy) {
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
-	p, err := New([]config.Route{route}, log)
+	p, err := New([]config.Route{route}, plainDialer, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +557,7 @@ func TestS02_ClientThatStopsReadingIsDisconnected(t *testing.T) {
 	route := testRoute(t, backend.URL)
 	route.Timeouts.Total = 200 * time.Millisecond
 	log := slog.New(slog.DiscardHandler)
-	p, err := New([]config.Route{route}, log)
+	p, err := New([]config.Route{route}, plainDialer, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,3 +594,5 @@ func TestProxy_ErrorsDoNotRevealBackendAddress(t *testing.T) {
 		t.Fatalf("status %d body %s", res.StatusCode, body)
 	}
 }
+
+func plainDialer(timeout time.Duration) *net.Dialer { return &net.Dialer{Timeout: timeout} }

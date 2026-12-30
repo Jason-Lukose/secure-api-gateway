@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"reflect"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/Jason-Lukose/secure-api-gateway/internal/apikey"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/netguard"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/store"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/token"
+)
+
+const (
+	reloadEvery    = 5 * time.Second
+	keyCacheFor    = 10 * time.Second // longest time a revoked key keeps working (T-10)
+	redisTimeout   = 100 * time.Millisecond
+	keyListTimeout = 5 * time.Second
+	maxKeyList     = 256 << 10
+)
+
+// source is where routes come from, with the services they need.
+type source struct {
+	snap  *config.Snapshot
+	deps  gateway.Deps
+	load  func(context.Context) (*config.Snapshot, error) // nil when routes come from a file
+	close func()
+}
+
+// openSource uses Postgres and Redis when DATABASE_URL is set. Otherwise it reads
+// the route file, which can hold only public routes.
+func openSource(ctx context.Context, path string, getenv func(string) string, log *slog.Logger) (*source, error) {
+	allowed, err := netguard.ParseAllowList(getenv("GATEWAY_ALLOW_PRIVATE"))
+	if err != nil {
+		return nil, fmt.Errorf("GATEWAY_ALLOW_PRIVATE: %w", err)
+	}
+	if len(allowed) > 0 {
+		log.Warn("tenant URLs may reach these private addresses", "ranges", allowed)
+	}
+	guard := netguard.New(allowed)
+	deps := gateway.Deps{Dialer: guard.Dialer, Log: log}
+
+	dbURL := getenv("DATABASE_URL")
+	if dbURL == "" {
+		snap, err := config.Load(path)
+		if err != nil {
+			return nil, err
+		}
+		deps.Limiter = ratelimit.New(nil, 0)
+		return &source{snap: snap, deps: deps, close: func() {}}, nil
+	}
+
+	// Without Redis each instance would quietly allow the full limit.
+	redisAddr := getenv("REDIS_ADDR")
+	if redisAddr == "" {
+		return nil, errors.New("REDIS_ADDR is required with DATABASE_URL")
+	}
+	roots, err := extraRoots(getenv("GATEWAY_EXTRA_CA_FILE"))
+	if err != nil {
+		return nil, fmt.Errorf("GATEWAY_EXTRA_CA_FILE: %w", err)
+	}
+	listen := getenv("GATEWAY_LISTEN")
+	if err := config.CheckListen(listen); err != nil {
+		return nil, fmt.Errorf("GATEWAY_LISTEN: %w", err)
+	}
+	st, err := store.Open(ctx, dbURL)
+	if err != nil {
+		return nil, err
+	}
+	load := func(ctx context.Context) (*config.Snapshot, error) {
+		ctx, cancel := context.WithTimeout(ctx, reloadEvery)
+		defer cancel()
+		snap, err := st.Snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		snap.Listen, snap.Limits = listen, config.DefaultLimits()
+		return snap, nil
+	}
+	snap, err := load(ctx)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	// The limiter reports outages itself, once, in our own format.
+	redis.SetLogger(quiet{})
+	rdb := redis.NewClient(&redis.Options{Addr: redisAddr, ContextTimeoutEnabled: true, MaxRetries: -1})
+	tokens := token.NewVerifier(guard.HTTPClient(keyListTimeout, maxKeyList, roots), log)
+	deps.Limiter = ratelimit.New(rdb, redisTimeout)
+	deps.Keys = apikey.NewVerifier(st.APIKey, keyCacheFor)
+	deps.Tokens = tokens
+	return &source{snap: snap, deps: deps, load: load, close: func() {
+		tokens.Close()
+		_ = rdb.Close()
+		st.Close()
+	}}, nil
+}
+
+type quiet struct{}
+
+func (quiet) Printf(context.Context, string, ...any) {}
+
+// reload looks for changed routes until ctx ends. While Postgres is down, or if
+// the new routes are unusable, the current ones keep working.
+func reload(ctx context.Context, every time.Duration, current *config.Snapshot,
+	load func(context.Context) (*config.Snapshot, error), apply func(*config.Snapshot) error, log *slog.Logger,
+) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		next, err := load(ctx)
+		changed := err == nil && !reflect.DeepEqual(next, current)
+		if changed {
+			err = apply(next)
+		}
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			log.Error("cannot reload routes; keeping the current ones", "error", err.Error())
+		case err == nil && changed:
+			current = next
+			log.Info("routes reloaded", "routes", len(next.Routes))
+		case err == nil && failing:
+			log.Info("route reload works again")
+		}
+		failing = err != nil
+	}
+}
+
+// extraRoots adds the certificates in file to the system's trusted ones. It is
+// for an issuer with a private certificate authority, such as the local sample.
+func extraRoots(file string) (*x509.CertPool, error) {
+	if file == "" {
+		return nil, nil // the system's own
+	}
+	pem, err := os.ReadFile(file) //nolint:gosec // the operator chooses the file
+	if err != nil {
+		return nil, err
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, errors.New("no certificate found")
+	}
+	return pool, nil
+}

@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
@@ -41,10 +42,11 @@ func startWithBackend(t *testing.T, backend string, policy config.Policy) string
 		},
 		Routes: []config.Route{{
 			ID: "orders", Tenant: "acme", Host: host, PathPrefix: "/orders", Policy: policy, Backend: u, MaxBodyBytes: 1000,
+			RateLimit: config.RateLimit{PerMinute: 6000, Burst: 1000}, RedisDown: config.RedisDownAuto,
 			Timeouts: config.Timeouts{Connect: time.Second, FirstByte: 2 * time.Second, ResponseIdle: time.Second, Total: 5 * time.Second},
 		}},
 	}
-	gw, err := New(snap, slog.New(slog.DiscardHandler), noop.NewTracerProvider())
+	gw, err := New(snap, testDeps(slog.New(slog.DiscardHandler)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +58,13 @@ func startWithBackend(t *testing.T, backend string, policy config.Policy) string
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close(); gw.Close() })
 	return ln.Addr().String()
+}
+
+func testDeps(log *slog.Logger) Deps {
+	return Deps{
+		Limiter: ratelimit.New(nil, 0), Log: log, Tracer: noop.NewTracerProvider(),
+		Dialer: func(d time.Duration) *net.Dialer { return &net.Dialer{Timeout: d} },
+	}
 }
 
 func echo(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) }

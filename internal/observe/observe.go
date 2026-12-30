@@ -31,6 +31,7 @@ const (
 	maxPath     = 1024
 	maxPanic    = 1024
 	maxStack    = 8192
+	maxReason   = 200
 )
 
 type ctxKey struct{}
@@ -43,6 +44,10 @@ type state struct {
 	tenant  string
 	route   string
 	retries int
+	client  string
+	method  string
+	keyID   string
+	reason  string
 }
 
 func fromContext(ctx context.Context) *state {
@@ -64,6 +69,24 @@ func SetRoute(ctx context.Context, tenant, routeID string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.tenant, s.route = tenant, routeID
+	}
+}
+
+// SetClient records who called. keyID is the public part of an API key, or "".
+func SetClient(ctx context.Context, clientID, method, keyID string) {
+	if s := fromContext(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.client, s.method, s.keyID = clientID, method, keyID
+	}
+}
+
+// SetReason records why the gateway refused the request. The caller is not told.
+func SetReason(ctx context.Context, reason string) {
+	if s := fromContext(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.reason = truncate(reason, maxReason)
 	}
 }
 
@@ -139,6 +162,14 @@ func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) ht
 
 			st.mu.Lock()
 			tenant, route, retries := st.tenant, st.route, st.retries
+			for _, a := range [][2]string{
+				{"client", st.client}, {"auth_method", st.method}, {"key_id", st.keyID}, {"reason", st.reason},
+			} {
+				if a[1] != "" {
+					extra = append(extra, slog.String(a[0], a[1]))
+				}
+			}
+			client := st.client
 			st.mu.Unlock()
 
 			span.SetAttributes(
@@ -147,6 +178,7 @@ func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) ht
 				attribute.Int("http.response.status_code", rw.status),
 				attribute.String("tenant", tenant),
 				attribute.String("route", route),
+				attribute.String("client", client),
 			)
 			if abort {
 				span.SetStatus(codes.Error, "aborted")

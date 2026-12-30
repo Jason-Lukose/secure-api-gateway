@@ -78,15 +78,15 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-05 | E | Token issued for another service, or an ID token used as an access token | Exact `iss`, required `aud`, and `typ` of `at+jwt` unless the tenant opts out | `TestS08_WrongIssuerAudienceOrType` | built |
 | T-06 | E | Token points to the attacker's own key through `jku`, `x5u`, or `jwk` | Ignore those fields; use only the configured key server | `TestS08_TokenCannotChooseItsKey` | built |
 | T-07 | D | Random key IDs force endless key fetches | One shared fetch at a time and a minimum wait between refreshes per tenant | `TestS09_UnknownKeyIDsDoNotFloodIssuer` | built |
-| T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address | `TestS10_FailedAttemptsAreLimited` | planned |
+| T-08 | S | Guessing API keys | 256-bit random keys; limit failed attempts per address | `TestS10_FailedAttemptsAreLimited` | built |
 | T-09 | I | Timing or error text reveals whether a key exists | Same 401 for every failure; compare hashes in constant time | `TestS10_FailuresLookTheSame` | built |
 | T-10 | S | Revoked or expired key still works | Expiry checked on every request; cached keys live at most 10s | `TestS10_RevokedKeyStopsWithinCacheLifetime` | built |
-| T-11 | E | Valid client without the needed scope | Every protected route lists its scopes; missing scope gives 403 | `TestS08_MissingScopeIsForbidden` | planned |
+| T-11 | E | Valid client without the needed scope | Every protected route lists its scopes; missing scope gives 403 | `TestS08_MissingScopeIsForbidden` | built |
 | T-12 | E | Route created without a policy | Startup refuses it, and the request path checks again | `TestS11_PolicyIsRequiredAndKnown`, `TestS11_RouteWithoutPolicyIsDeniedAtRuntime` | built |
 | T-13 | E | Path the backend reads differently (`..`, `%2f`, double encoding) | Reject ambiguous paths | `TestS01_AmbiguousPath`, `FuzzMatch` | built |
 | T-14 | E | `/Admin` matches a looser route while the backend ignores letter case | Reject a path if ignoring case would select a different route | `TestS01_CaseCannotSelectAnotherRoute` | built |
 | T-15 | T | Malformed query is changed on its way to the backend | Refuse it | `TestProxy_QueryIsForwardedExactlyOrRefused` | built |
-| T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | planned |
+| T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | built |
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
 | T-19 | D | Too many open connections | Cap on total connections | `TestS02_ConnectionCap` | built |
@@ -103,7 +103,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 |---|---|---|---|---|---|
 | T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | built |
 | T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | built |
-| T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead | `TestS04_CredentialsAreNotForwarded` | planned |
+| T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead | `TestS04_CredentialsAreNotForwarded` | built |
 | T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | Mutual TLS test in M4 | later: M4. The README must warn tenants until then |
 | T-30 | D | Failing backend receives a flood of retries | One retry, within a budget | `TestS05_BudgetLimitsExtraLoadOnFailingBackend`, `TestS05_TransportNeverReplays` | built |
 | T-31 | T | Backend overwrites the request ID or asks for a protocol switch | Remove it; refuse | `TestS04_BackendCannotReplaceRequestID`, `TestProxy_UnrequestedUpgradeClosesConnection` | built |
@@ -125,7 +125,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 |---|---|---|---|---|---|
 | T-38 | I | A query forgets the tenant filter | Row-level security as a second layer; the gateway's role does not own the tables and cannot bypass it | `TestS13_RowSecurityBlocksUnscopedQuery` | built |
 | T-39 | I | Tenant setting stays on a pooled connection and leaks into the next request | Set it only inside a transaction | `TestS13_TenantSettingDoesNotLeakAcrossPool` | built |
-| T-40 | E | Tenant A's API key works on tenant B's host | The key's tenant must match the host's tenant | `TestS13_KeyFromAnotherTenantRejected` | planned |
+| T-40 | E | Tenant A's API key works on tenant B's host | The key's tenant must match the host's tenant | `TestS13_KeyFromAnotherTenantRejected` | built |
 | T-41 | T | Two tenants claim the same host | Unique host in the database as well as in the loader | `TestS13_HostBelongsToOneTenant` | built |
 | T-42 | I | Stolen database reveals API keys | Store only SHA-256 of a 256-bit random key | `TestS10_OnlyHashIsStored` | built |
 | T-43 | T | SQL injection | Parameters only, through generated queries | `gosec` in CI, and code review | planned |
