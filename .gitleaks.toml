@@ -30,3 +30,7 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^gwk_[a-z2-7]{16}_[a-z2-7]{52}$''']
 paths = ['''(^|/)tmp/partner\.env$''']
+
+[[allowlists]]
+description = "Throwaway certificates of the local demo, and downloaded or generated console files. Git ignores these folders"
+paths = ['''(^|/)tmp/backend-tls/[a-z-]+\.pem$''', '''(^|/)console/(node_modules|\.next|test-results|playwright-report)/''']

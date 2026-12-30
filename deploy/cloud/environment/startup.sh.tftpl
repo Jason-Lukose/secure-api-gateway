@@ -1,0 +1,65 @@
+#!/bin/bash
+# Runs on every start of the VM (Container-Optimized OS): puts the secrets into
+# memory and starts Postgres, Redis, and the sample backend. About 1 GB in total.
+set -euo pipefail
+export HOME=/var/lib/gateway # /root cannot be written
+dir=/run/gateway             # in memory, gone after a restart
+
+metadata() { curl -sSf -H 'Metadata-Flavor: Google' "http://metadata.google.internal/computeMetadata/v1/$1"; }
+token=$(metadata instance/service-accounts/default/token | sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')
+# Through standard input, so the token is in no process list.
+payload=$(printf 'Authorization: Bearer %s\n' "$token" |
+  curl -sSf --retry 10 --retry-all-errors --retry-delay 3 -H @- "https://secretmanager.googleapis.com/v1/${secret_version}:access" |
+  tr -d ' \n' | sed -n 's/.*"data":"\([^"]*\)".*/\1/p')
+
+umask 077
+rm -rf "$dir"
+mkdir -p "$dir/postgres" "$dir/redis" "$dir/backend"
+printf '%s' "$payload" | base64 -d | while read -r name content || [ -n "$name" ]; do
+  case "$name" in
+    roles) printf '%s' "$content" | base64 -d >"$dir/postgres/roles" ;;
+    redis.conf) printf '%s' "$content" | base64 -d >"$dir/redis/redis.conf" ;;
+    server-key.pem)
+      printf '%s' "$content" | base64 -d >"$dir/postgres/server-key.pem"
+      cp "$dir/postgres/server-key.pem" "$dir/backend/server-key.pem"
+      ;;
+    *) ;; # the other keys are not for this machine
+  esac
+done
+test -s "$dir/postgres/roles" -a -s "$dir/redis/redis.conf" -a -s "$dir/backend/server-key.pem"
+
+cat >"$dir/backend/ca.pem" <<'PEM'
+${ca_pem}PEM
+cat >"$dir/backend/server.pem" <<'PEM'
+${server_pem}PEM
+cp "$dir/backend/server.pem" "$dir/postgres/server.pem"
+chown -R 70:70 "$dir/postgres" # the users inside the three images
+chown -R 999:1000 "$dir/redis"
+chown -R 65532:65532 "$dir/backend"
+
+mkdir -p "$HOME"
+docker-credential-gcr configure-docker --registries=${registry_host}
+for image in ${images.postgres} ${images.redis} ${images.samplebackend}; do
+  until docker pull -q "$image"; do sleep 10; done
+done
+
+# The containers must not fetch the VM's Google token.
+iptables -C DOCKER-USER -p tcp -d 169.254.169.254 --dport 80 -j DROP 2>/dev/null ||
+  iptables -I DOCKER-USER -p tcp -d 169.254.169.254 --dport 80 -j DROP
+
+start() {
+  local name=$1 memory=$2
+  shift 2
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker run -d --name "$name" --restart=always --memory="$memory" --memory-swap="$memory" \
+    --cap-drop=ALL --security-opt=no-new-privileges --log-opt max-size=10m --log-opt max-file=3 "$@"
+}
+# The superuser password is needed by the image and used by nobody: the
+# superuser cannot connect over the network.
+export POSTGRES_PASSWORD
+POSTGRES_PASSWORD=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+start postgres 384m -p ${ip}:5432:5432 -e POSTGRES_PASSWORD \
+  -v gateway-postgres:/var/lib/postgresql -v "$dir/postgres:/run/secrets:ro" ${images.postgres}
+start redis 96m -p ${ip}:6379:6379 -v "$dir/redis:/run/secrets:ro" ${images.redis}
+start samplebackend 64m -p ${ip}:9444:9444 -e BACKEND_TLS_DIR=/run/secrets -e BACKEND_TLS_ADDR=0.0.0.0:9444 \
+  -v "$dir/backend:/run/secrets:ro" ${images.samplebackend}
