@@ -27,7 +27,6 @@ const (
 	base = "/_gateway/v1"
 	// StoreTimeout bounds each database call.
 	StoreTimeout = 5 * time.Second
-	writeTimeout = 10 * time.Second
 )
 
 type api struct {
@@ -102,10 +101,8 @@ func (a *api) signedIn(next handler) http.HandlerFunc {
 	}
 }
 
-// reply sends v as JSON. The write deadline is moved first, because a slow upload
-// may have used up the one that was set when the request arrived.
+// reply sends v as JSON.
 func reply(w http.ResponseWriter, status int, v any) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -114,7 +111,6 @@ func reply(w http.ResponseWriter, status int, v any) {
 }
 
 func fail(w http.ResponseWriter, status int, code, message string) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	apierr.Write(w, status, code, message)
 }
 

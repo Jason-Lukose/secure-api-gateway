@@ -21,6 +21,12 @@ import (
 // Any ResponseWriter wrapper in front of this must have an Unwrap method, or
 // deadlines cannot be set and every body read fails.
 func LimitBody(max int64, idle time.Duration, next http.Handler) http.Handler {
+	return LimitUpload(max, idle, 0, next)
+}
+
+// LimitUpload is LimitBody with a limit on the whole upload too, so that a client
+// cannot hold a connection by sending one byte now and then. Zero means no limit.
+func LimitUpload(max int64, idle, total time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			next.ServeHTTP(w, r)
@@ -36,6 +42,9 @@ func LimitBody(max int64, idle time.Duration, next http.Handler) http.Handler {
 			conn:       http.NewResponseController(w),
 			idle:       idle,
 		}
+		if total > 0 {
+			body.end = time.Now().Add(total)
+		}
 		// A reader may outlive the handler (the proxy's transport reads in its
 		// own goroutine). It must not touch the connection after that.
 		defer body.stop()
@@ -49,6 +58,7 @@ type idleBody struct {
 	io.ReadCloser
 	conn *http.ResponseController
 	idle time.Duration
+	end  time.Time // zero: no limit on the whole upload
 
 	mu      sync.Mutex
 	stopped bool // no more deadlines may be set
@@ -77,7 +87,11 @@ func (b *idleBody) extend() error {
 	if b.stopped {
 		return nil
 	}
-	return b.conn.SetReadDeadline(time.Now().Add(b.idle))
+	deadline := time.Now().Add(b.idle)
+	if !b.end.IsZero() && b.end.Before(deadline) {
+		deadline = b.end
+	}
+	return b.conn.SetReadDeadline(deadline)
 }
 
 func (b *idleBody) stop() {

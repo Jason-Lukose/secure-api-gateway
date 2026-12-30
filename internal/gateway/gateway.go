@@ -41,6 +41,9 @@ const (
 	scopeWebhooks = "gateway:webhooks"
 )
 
+// platformUpload bounds a whole upload to the gateway's own API. Tests shorten it.
+var platformUpload = 30 * time.Second
+
 var platformLimit = config.RateLimit{PerMinute: 600, Burst: 60}
 
 // Deps are the parts that outlive a route change, so that new routes do not
@@ -142,8 +145,8 @@ func (g *Gateway) build(snap *config.Snapshot) (*pipeline, error) {
 	}
 	if g.deps.Platform != nil {
 		p.platform = true
-		p.handlers[platformRoute] = server.LimitBody(webhook.MaxEventBytes, snap.Limits.BodyIdleTimeout, g.deps.Platform)
-		p.platformTimeout = snap.Limits.BodyIdleTimeout + platform.StoreTimeout + refusalGrace
+		p.handlers[platformRoute] = server.LimitUpload(webhook.MaxEventBytes, snap.Limits.BodyIdleTimeout, platformUpload, g.deps.Platform)
+		p.platformTimeout = platformUpload + platform.StoreTimeout + refusalGrace
 	}
 	return p, nil
 }

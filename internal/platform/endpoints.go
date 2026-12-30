@@ -204,7 +204,6 @@ func (a *api) deleteEndpoint(w http.ResponseWriter, r *http.Request, c identity.
 		return
 	}
 	a.changed(r, c, "delete", id)
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTimeout))
 	w.WriteHeader(http.StatusNoContent)
 }
 

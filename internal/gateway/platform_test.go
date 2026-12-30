@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -271,6 +272,40 @@ func TestS02_PlatformAPIBodyIsCapped(t *testing.T) {
 	}
 }
 
+func TestS02_PlatformAPIUploadHasATotalLimit(t *testing.T) {
+	old := platformUpload
+	platformUpload = 300 * time.Millisecond
+	defer func() { platformUpload = old }()
+	f, a := withAPI(t, nil)
+	srv := httptest.NewServer(f.gw)
+	defer srv.Close()
+	body, send := io.Pipe()
+	go func() {
+		for i := 0; i < 100; i++ { // 5 s in all, far under the idle limit each time
+			if _, err := send.Write([]byte("a")); err != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = send.Close()
+	}()
+	r, err := http.NewRequest("POST", srv.URL+"/_gateway/v1/events", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Host = "api.acme.test"
+	r.Header.Set("X-Api-Key", gatewayScopes)
+	start := time.Now()
+	if res, err := srv.Client().Do(r); err == nil {
+		_ = res.Body.Close()
+	}
+	_ = body.Close()
+	srv.Close() // waits for the handler
+	if took := time.Since(start); took > 3*time.Second || !errors.Is(a.readErr, os.ErrDeadlineExceeded) {
+		t.Errorf("after %v: %v", took, a.readErr)
+	}
+}
+
 func TestS02_PlatformAPIHasTimeToAnswer(t *testing.T) {
 	f, _ := withAPI(t, nil)
 	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -278,7 +313,7 @@ func TestS02_PlatformAPIHasTimeToAnswer(t *testing.T) {
 	r.Header.Set("X-Api-Key", gatewayScopes)
 	start := time.Now()
 	f.gw.ServeHTTP(w, r)
-	if want := start.Add(f.snap.Limits.BodyIdleTimeout + platform.StoreTimeout + time.Second); w.deadline.Before(want) {
+	if want := start.Add(platformUpload + platform.StoreTimeout + time.Second); w.deadline.Before(want) {
 		t.Errorf("write deadline %v, want at least %v", w.deadline.Sub(start), want.Sub(start))
 	}
 }
