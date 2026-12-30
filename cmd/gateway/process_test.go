@@ -50,7 +50,7 @@ func TestS02_RunningGatewayReloadsRoutesAndCapsConnections(t *testing.T) {
 	_ = ln.Close()
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), os.Args[0])
 	cmd.Env = append(os.Environ(), "RUN_GATEWAY=1", "DATABASE_URL="+testenv.Postgres(t, "app"), "REDIS_ADDR="+testenv.Redis(t),
-		"GATEWAY_LISTEN="+addr, "GATEWAY_ALLOW_PRIVATE=127.0.0.1/32", "GATEWAY_MAX_CONNECTIONS=2")
+		"GATEWAY_LISTEN="+addr, "GATEWAY_ALLOW_PRIVATE=127.0.0.1/32", "GATEWAY_MAX_CONNECTIONS=2", "WEBHOOK_SEALING_KEY="+testSealingKey)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

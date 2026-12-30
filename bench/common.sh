@@ -1,5 +1,7 @@
 # Shared by the benchmark scripts. Source it from the repository root.
 export GATEWAY_ALLOW_PRIVATE=127.0.0.1/32
+WEBHOOK_SEALING_KEY=$(openssl rand -base64 32) # required to start; benchmarks store no webhooks
+export WEBHOOK_SEALING_KEY
 db=127.0.0.1:55432/gateway?sslmode=disable # local containers only; see compose.yaml
 commit=$(git rev-parse --short HEAD)
 [ -z "$(git status --porcelain -- cmd internal bench go.mod go.sum)" ] || commit="$commit-dirty"
