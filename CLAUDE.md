@@ -5,9 +5,9 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 3 (Webhooks and SDKs) - built on branch `webhooks`, in review. Milestones 1 and 2 are merged.
+Milestone: 4 (Cloud and console) - planned in PLAN.md, waiting for approval. Milestones 1 to 3 are merged, so the MVP is complete.
 Done: proxy, limits, sign-in, tenant isolation, signed webhooks with retries and replay, webhook API, both SDKs, quick start.
-Next: fix review findings, ask before merging Milestone 3, then plan Milestone 4 (ask before touching cloud, billing, or accounts).
+Next: part 4A (console, audit log, mutual TLS) on the laptop. Part 4B (cloud) needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
 Jason asked to keep moving and to hold every quiz until the end of the project.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
