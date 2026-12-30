@@ -59,7 +59,8 @@ func TestS13_RowSecurityBlocksUnscopedQuery(t *testing.T) {
 	for role, queries := range map[string][]string{
 		"app":   {allKeys},
 		"admin": {allKeys, allClients},
-		"owner": {allKeys, allClients}, // FORCE: even the owner has no way in
+		"owner": {allKeys, allClients, // FORCE: even the owner has no way in
+			"SELECT tenant_id FROM webhook_endpoints", "SELECT tenant_id FROM webhook_secrets"},
 	} {
 		t.Run(role+" without a tenant sees nothing", func(t *testing.T) {
 			c := raw(t, role)
@@ -83,9 +84,27 @@ func TestS13_RowSecurityBlocksUnscopedQuery(t *testing.T) {
 		})
 	}
 
-	t.Run("app has no access to clients", func(t *testing.T) {
-		_, err := raw(t, "app").Exec(ctx, allClients)
-		wantCode(t, err, denied, "app select clients")
+	// Publishing checks that the receiving client exists, one tenant at a time.
+	t.Run("app sees only its tenant's clients and cannot change them", func(t *testing.T) {
+		if got := column(t, raw(t, "app"), allClients); len(got) != 0 {
+			t.Errorf("without a tenant: %d rows", len(got))
+		}
+		asTenant(t, raw(t, "app"), a.Tenant, func(tx pgx.Tx) {
+			if got := column(t, tx, allClients); !slices.Equal(got, []string{a.Tenant}) {
+				t.Errorf("with a tenant: %v", got)
+			}
+		})
+		asTenant(t, raw(t, "app"), a.Tenant, func(tx pgx.Tx) {
+			_, err := tx.Exec(ctx, "INSERT INTO clients (tenant_id, id) VALUES ($1, 'intruder')", a.Tenant)
+			wantCode(t, err, denied, "app insert client")
+		})
+	})
+
+	t.Run("worker has no access to keys, clients, or routes", func(t *testing.T) {
+		for _, q := range []string{allKeys, allClients, "SELECT tenant_id FROM routes", "SELECT id FROM tenants", "SELECT tenant_id FROM issuers"} {
+			_, err := raw(t, "worker").Exec(ctx, q)
+			wantCode(t, err, denied, q)
+		}
 	})
 
 	hash := sha256.Sum256(nil)
@@ -242,15 +261,15 @@ func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 	got := column(t, c, `
 		SELECT r || ' ' || t.relname || ' ' || p
 		FROM pg_class t,
-		     unnest(ARRAY['gateway_app','gateway_admin']) r,
+		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker']) r,
 		     unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) p
 		WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r','v','m','p')
 		  AND has_table_privilege(r, t.oid, p)
 		UNION ALL
 		SELECT r || ' ' || t.relname || '.' || a.attname || ' ' || p
 		FROM pg_class t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped,
-		     unnest(ARRAY['gateway_app','gateway_admin']) r,
-		     unnest(ARRAY['INSERT','UPDATE','REFERENCES']) p
+		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker']) r,
+		     unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) p
 		WHERE t.relnamespace = 'public'::regnamespace AND t.relkind = 'r'
 		  AND has_column_privilege(r, t.oid, a.attnum, p) AND NOT has_table_privilege(r, t.oid, p)
 		ORDER BY 1`)
@@ -262,6 +281,48 @@ func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 		"gateway_admin tenants INSERT", "gateway_admin tenants SELECT",
 		"gateway_app api_keys SELECT", "gateway_app issuers SELECT",
 		"gateway_app routes SELECT", "gateway_app tenants SELECT",
+		// Webhooks. The gateway may write a secret and never read one back.
+		"gateway_app clients SELECT",
+		"gateway_app webhook_endpoints SELECT",
+		"gateway_app webhook_endpoints INSERT",
+		"gateway_app webhook_endpoints DELETE",
+		"gateway_app webhook_endpoints.disabled_reason UPDATE",
+		"gateway_app webhook_endpoints.failures UPDATE",
+		"gateway_app webhook_endpoints.failing_since UPDATE",
+		"gateway_app webhook_secrets.tenant_id SELECT",
+		"gateway_app webhook_secrets.endpoint_id SELECT",
+		"gateway_app webhook_secrets.id SELECT",
+		"gateway_app webhook_secrets.created_at SELECT",
+		"gateway_app webhook_secrets.expires_at SELECT",
+		"gateway_app webhook_secrets INSERT",
+		"gateway_app webhook_secrets.expires_at UPDATE",
+		"gateway_app webhook_events SELECT",
+		"gateway_app webhook_events INSERT",
+		"gateway_app webhook_deliveries SELECT",
+		"gateway_app webhook_deliveries INSERT",
+		"gateway_app webhook_deliveries.state UPDATE",
+		"gateway_app webhook_deliveries.round_start UPDATE",
+		"gateway_app webhook_deliveries.next_attempt_at UPDATE",
+		"gateway_app webhook_deliveries.lease_until UPDATE",
+		"gateway_app webhook_attempts SELECT",
+		"gateway_worker webhook_endpoints SELECT",
+		"gateway_worker webhook_endpoints.disabled_reason UPDATE",
+		"gateway_worker webhook_endpoints.failures UPDATE",
+		"gateway_worker webhook_endpoints.failing_since UPDATE",
+		"gateway_worker webhook_secrets SELECT",
+		"gateway_worker webhook_secrets DELETE",
+		"gateway_worker webhook_events SELECT",
+		"gateway_worker webhook_events DELETE",
+		"gateway_worker webhook_deliveries SELECT",
+		"gateway_worker webhook_deliveries.state UPDATE",
+		"gateway_worker webhook_deliveries.attempts UPDATE",
+		"gateway_worker webhook_deliveries.next_attempt_at UPDATE",
+		"gateway_worker webhook_deliveries.lease_until UPDATE",
+		"gateway_worker webhook_attempts SELECT",
+		"gateway_worker webhook_attempts INSERT",
+		"gateway_worker webhook_attempts.duration_ms UPDATE",
+		"gateway_worker webhook_attempts.status_code UPDATE",
+		"gateway_worker webhook_attempts.error UPDATE",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -310,8 +371,13 @@ func TestS13_RolesCannotWeakenRowSecurity(t *testing.T) {
 		"INSERT INTO goose_db_version (version_id, is_applied) VALUES (99, true)",
 		"UPDATE goose_db_version SET is_applied = false",
 		"DELETE FROM goose_db_version",
+		"ALTER TABLE webhook_secrets DISABLE ROW LEVEL SECURITY",
+		"DROP POLICY one_tenant ON webhook_endpoints",
+		"DROP POLICY worker_all ON webhook_endpoints",
+		"CREATE POLICY everything ON webhook_endpoints USING (true)",
+		"TRUNCATE webhook_events",
 	}
-	for _, role := range []string{"app", "admin"} {
+	for _, role := range []string{"app", "admin", "worker"} {
 		t.Run(role, func(t *testing.T) {
 			for _, q := range statements {
 				// A new connection each time, so no statement affects the next.
@@ -367,7 +433,8 @@ func TestStore_RefusesIncompleteURL(t *testing.T) {
 	for _, u := range []string{"", "postgres://", "postgres:///gateway", "postgres://user@/gateway", "postgres://user@host", "host=x user=y"} {
 		_, appErr := Open(t.Context(), u)
 		_, adminErr := OpenAdmin(t.Context(), u)
-		for _, err := range []error{appErr, adminErr, Migrate(t.Context(), u)} {
+		_, workerErr := OpenWorker(t.Context(), u)
+		for _, err := range []error{appErr, adminErr, workerErr, Migrate(t.Context(), u)} {
 			if !errors.Is(err, errBadURL) {
 				t.Errorf("%q: %v", u, err)
 			}

@@ -55,3 +55,61 @@ type Route struct {
 type Tenant struct {
 	ID string
 }
+
+type WebhookAttempt struct {
+	TenantID   string
+	DeliveryID string
+	Number     int32
+	Replay     bool
+	StartedAt  pgtype.Timestamptz
+	DurationMs pgtype.Int4
+	StatusCode pgtype.Int4
+	Error      pgtype.Text
+}
+
+type WebhookDelivery struct {
+	TenantID      string
+	ID            string
+	ClientID      string
+	EventID       string
+	EndpointID    string
+	State         string
+	Attempts      int32
+	RoundStart    int32
+	NextAttemptAt pgtype.Timestamptz
+	LeaseUntil    pgtype.Timestamptz
+	CreatedAt     pgtype.Timestamptz
+}
+
+type WebhookEndpoint struct {
+	TenantID       string
+	ID             string
+	ClientID       string
+	Url            string
+	EventTypes     []string
+	DisabledReason pgtype.Text
+	Failures       int32
+	FailingSince   pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+}
+
+type WebhookEvent struct {
+	TenantID       string
+	ID             string
+	ClientID       string
+	PublisherID    string
+	Type           string
+	Body           []byte
+	IdempotencyKey string
+	RequestHash    []byte
+	CreatedAt      pgtype.Timestamptz
+}
+
+type WebhookSecret struct {
+	TenantID   string
+	EndpointID string
+	ID         string
+	Sealed     []byte
+	CreatedAt  pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
