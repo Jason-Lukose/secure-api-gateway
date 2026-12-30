@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -10,10 +10,10 @@ setup: ## Download pinned dependencies and tools
 	go mod download
 	go mod download -modfile=tools/go.mod
 
-build: ## Build both programs into bin/
+build: ## Build all programs into bin/
 	go build -o bin/ ./cmd/...
 
-run: ## Start the gateway and sample backend (Ctrl-C stops both)
+run: ## Start the gateway with public routes only (Ctrl-C stops both)
 	./scripts/local.sh run
 
 up: ## Start local Postgres and Redis (needs Docker)
@@ -28,7 +28,13 @@ db-check: ## Show the database versions and roles
 	docker compose exec -T postgres psql -U postgres -Atc "select rolname, 'superuser=' || rolsuper, 'bypassrls=' || rolbypassrls from pg_roles where rolname like 'gateway%'"
 	docker compose exec -T redis redis-cli info server | grep redis_version
 
-smoke: ## Start everything, check main behaviours, stop
+access: ## Start the gateway with sign-in and limits (needs make up)
+	./scripts/local.sh access
+
+attack: ## Attack the running local stack from outside (needs make up)
+	ATTACK_FLAGS=-v ./scripts/local.sh attack
+
+smoke: ## Start everything, check main behaviours, stop (needs make up)
 	./scripts/local.sh smoke
 
 fmt: ## Format the code

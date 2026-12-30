@@ -1,0 +1,63 @@
+# Local demo with sign-in. Loaded into Postgres by `gatewayctl apply`.
+# All names and data here are made up.
+listen: 127.0.0.1:8080
+tenants:
+  - id: acme
+    issuer: # cmd/sampleissuer
+      url: https://127.0.0.1:9443/
+      jwks_url: https://127.0.0.1:9443/keys
+      audience: acme-api
+      algorithms: [ES256]
+  - id: globex # API keys only
+routes:
+  - id: acme-orders
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /orders
+    policy: protected
+    scopes: ["orders:read"]
+    rate_limit: {per_minute: 600, burst: 100}
+    backend: http://127.0.0.1:9001
+  - id: acme-admin
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /admin
+    policy: protected
+    scopes: ["orders:read", "admin"]
+    redis_down: strict
+    backend: http://127.0.0.1:9001
+  - id: acme-limited
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /limited
+    policy: protected
+    scopes: ["orders:read"]
+    rate_limit: {per_minute: 60, burst: 3}
+    backend: http://127.0.0.1:9001
+  - id: acme-status
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /status
+    policy: public
+    backend: http://127.0.0.1:9001
+  - id: acme-reports
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /reports
+    policy: public
+    backend: http://127.0.0.1:9001
+    timeouts:
+      first_byte: 500ms
+  - id: acme-metadata # a tenant trying to read cloud metadata; always refused
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /metadata
+    policy: public
+    backend: http://169.254.169.254
+  - id: globex-orders
+    tenant: globex
+    host: api.globex.test
+    path_prefix: /orders
+    policy: protected
+    scopes: ["orders:read"]
+    backend: http://127.0.0.1:9001

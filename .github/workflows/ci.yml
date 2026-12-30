@@ -38,6 +38,7 @@ jobs:
       - run: make db-check
       - run: make test
       - run: make smoke
+      - run: make attack
 
   security:
     runs-on: ubuntu-latest
