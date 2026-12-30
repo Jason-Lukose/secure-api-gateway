@@ -5,6 +5,7 @@ useDefault = true
 # Ignore exactly that shape, and only in local logs, which Git never sees.
 [[allowlists]]
 description = "Request IDs in local logs"
+targetRules = ["square-access-token"] # without this, gitleaks skips the whole file
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''^[A-Z2-7]{26}$''']
