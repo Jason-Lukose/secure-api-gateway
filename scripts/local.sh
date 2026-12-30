@@ -215,7 +215,7 @@ console)
   wait "$console_pid" ;;
 console-e2e)
   start_access; start_console
-  (cd console && CONSOLE_URL=http://localhost:8090 DEX_PASSWORD=local-only-password npm run --silent e2e:real) ;;
+  (cd console && CONSOLE_URL=http://localhost:8090 DEX_PASSWORD=local-only-password npx --no-install playwright test) ;;
 smoke)
   start_public; smoke_public; stop
   start_access; smoke_access

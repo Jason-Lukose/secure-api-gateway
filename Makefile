@@ -36,7 +36,7 @@ console-build: ## Build the console pages (needs Node 22 or newer)
 	cd console && npm ci --no-audit --no-fund && npm run --silent build
 
 console-test: ## Test the console pages against a mock server
-	cd console && npm test
+	cd console && npm ci --no-audit --no-fund && npx playwright install chromium && npm test
 
 console: ## Start everything with the admin console (needs make up and make console-build)
 	./scripts/local.sh console
@@ -112,4 +112,6 @@ stack: sdk-typescript ## Run the smoke checks, both guides, then the attack test
 
 acceptance: up ## Run every check except the benchmarks
 	$(MAKE) -j lint test vuln secrets stack sdk-typescript sdk-python TESTFLAGS=-count=1
+	$(MAKE) cloud-check console-test # the browser tests need the machine to themselves
+	$(MAKE) console-e2e
 	$(MAKE) fuzz
