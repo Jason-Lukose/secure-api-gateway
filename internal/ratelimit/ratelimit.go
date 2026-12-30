@@ -54,6 +54,7 @@ type Limiter struct {
 	rdb     redis.UniversalClient
 	timeout time.Duration
 	breaker breaker
+	denied  denials
 	local   *localBuckets
 }
 
@@ -67,6 +68,7 @@ func New(rdb redis.UniversalClient, timeout time.Duration) *Limiter {
 		rdb:     rdb,
 		timeout: timeout,
 		breaker: breaker{log: slog.Default()},
+		denied:  denials{m: map[[32]byte]denial{}},
 		local:   newLocalBuckets(),
 	}
 }
@@ -86,9 +88,14 @@ func (l *Limiter) Allow(ctx context.Context, k Key, limit config.RateLimit, down
 		return l.local.allow(hash, k, limit), nil
 	}
 
+	if wait := l.denied.check(hash, limit, l.timeout); wait > 0 {
+		return Decision{RetryAfter: wait}, nil
+	}
 	if call, probe := l.breaker.enter(); call {
+		started := time.Now()
 		d, err := l.redisAllow(ctx, keyPrefix+hex.EncodeToString(hash[:]), limit)
-		l.breaker.leave(probe, err)
+		l.breaker.leave(probe, started, err)
+		l.denied.record(hash, limit, d.RetryAfter) // 0 after an error
 		if err == nil {
 			return d, nil
 		}

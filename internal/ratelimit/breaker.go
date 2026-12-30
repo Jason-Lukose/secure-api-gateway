@@ -18,6 +18,7 @@ type breaker struct {
 	down    bool
 	probing bool
 	retryAt time.Time
+	lastOK  time.Time // end of the last call that worked
 }
 
 // enter reports whether to call Redis, and whether this call is the probe.
@@ -34,14 +35,19 @@ func (b *breaker) enter() (call, probe bool) {
 	return true, true
 }
 
-// leave records the result of a call. It logs only when the state changes.
-func (b *breaker) leave(probe bool, err error) {
+// leave records the result of a call that began at started. It logs only when the
+// state changes. One slow call is not an outage if others worked meanwhile.
+func (b *breaker) leave(probe bool, started time.Time, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if probe {
 		b.probing = false
 	}
+	if err == nil {
+		b.lastOK = time.Now()
+	}
 	switch {
+	case err != nil && !b.down && b.lastOK.After(started):
 	case err != nil:
 		if !b.down {
 			b.log.Warn("rate limiter: Redis unavailable", "error", err)

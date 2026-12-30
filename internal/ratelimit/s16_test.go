@@ -8,10 +8,14 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/testenv"
 )
 
 type syncBuffer struct {
@@ -184,7 +188,7 @@ func TestS16_RedisDownAndRecovery(t *testing.T) {
 func TestS16_OnlyOneProbeAtATime(t *testing.T) {
 	captureLog(t)
 	b := breaker{log: slog.Default()}
-	b.leave(false, errors.New("boom"))
+	b.leave(false, time.Now(), errors.New("boom"))
 	if call, _ := b.enter(); call {
 		t.Fatal("called Redis right after a failure")
 	}
@@ -196,11 +200,11 @@ func TestS16_OnlyOneProbeAtATime(t *testing.T) {
 	if call, _ := b.enter(); call {
 		t.Fatal("second probe while the first is running")
 	}
-	b.leave(false, nil) // a slow call from before the outage
+	b.leave(false, time.Now(), nil) // a slow call from before the outage
 	if !b.down {
 		t.Fatal("only the probe may end the outage")
 	}
-	b.leave(true, nil)
+	b.leave(true, time.Now(), nil)
 	if call, probe := b.enter(); !call || probe {
 		t.Fatal("not back to normal")
 	}
@@ -292,4 +296,58 @@ func TestS16_LocalMemoryIsBounded(t *testing.T) {
 	if n := len(l.local.buckets); n != 1 {
 		t.Errorf("%d buckets after an hour, want 1", n)
 	}
+}
+
+func TestS16_OneSlowCallIsNotAnOutage(t *testing.T) {
+	captureLog(t)
+	b := breaker{log: slog.Default()}
+	started := time.Now()
+	time.Sleep(time.Millisecond)
+	b.leave(false, time.Now(), nil) // another call works while the slow one waits
+	b.leave(false, started, errors.New("timeout"))
+	if call, _ := b.enter(); !call {
+		t.Fatal("one slow call switched Redis off for every tenant")
+	}
+	time.Sleep(time.Millisecond)
+	b.leave(false, time.Now(), errors.New("refused")) // nothing has worked since
+	if call, _ := b.enter(); call {
+		t.Fatal("a real outage was not noticed")
+	}
+}
+
+// A refused caller who keeps sending must not cost Redis anything.
+func TestS14_RefusedFloodDoesNotReachRedis(t *testing.T) {
+	addr := testenv.Redis(t)
+	rdb := client(t, addr)
+	var calls atomic.Int64
+	rdb.AddHook(countCalls{&calls})
+	l := New(rdb, testTimeout)
+	k, limit := randomKey(), config.RateLimit{PerMinute: 60, Burst: 3}
+	drain(t, l, k, limit)
+	calls.Store(0)
+	for range 10_000 {
+		if d := mustAllow(t, l, k, limit); !d.Allowed && (d.RetryAfter <= 0 || d.RetryAfter > time.Second) {
+			t.Fatalf("RetryAfter %v", d.RetryAfter)
+		}
+	}
+	if n := calls.Load(); n > 5 {
+		t.Errorf("10,000 refused requests made %d Redis calls", n)
+	}
+	// Raising the limit works at once.
+	if !mustAllow(t, l, k, config.RateLimit{PerMinute: 6_000_000, Burst: 3}).Allowed {
+		time.Sleep(time.Millisecond)
+		if !mustAllow(t, l, k, config.RateLimit{PerMinute: 6_000_001, Burst: 3}).Allowed {
+			t.Error("still refused after the limit was raised")
+		}
+	}
+}
+
+type countCalls struct{ n *atomic.Int64 }
+
+func (c countCalls) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (c countCalls) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (c countCalls) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error { c.n.Add(1); return next(ctx, cmd) }
 }
