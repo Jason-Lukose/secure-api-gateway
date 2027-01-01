@@ -6,7 +6,7 @@ The gateway sits in front of their APIs: it checks who is calling, enforces limi
 
 ## Current status
 Milestone: 5 (Proof), on the laptop. Milestones 1 to 3 and part 4A are merged. Jason chose to skip part 4B (cloud) for now.
-Done: proxy, limits, sign-in, tenant isolation, webhooks, both SDKs, console, audit log, mutual TLS, circuit breaker, Terraform (offline checks only), attack tests, networking lab, case study, video script.
+Done: proxy, limits, sign-in, tenant isolation, webhooks, both SDKs, console, audit log, mutual TLS, circuit breaker, Terraform and cloud scripts (offline checks only), architecture review (written before the first cloud run), attack tests, networking lab, case study, video script.
 Next: what needs people (`docs/PEOPLE.md`, `docs/DEMO.md`), then 4B, planned in PLAN.md. 4B needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
 Jason asked to keep moving and to hold every quiz until the end of the project.
 Known issues:
@@ -29,7 +29,7 @@ Known issues:
 - Lint: `make lint`
 - Webhooks and SDKs: `make quickstart`, `make partner-demo`, `make sdk-typescript`, `make sdk-python`
 - Console: `make console-build`, then `make console`. Checks: `make console-test` (mock), `make console-e2e` (real)
-- Cloud files: `make cloud-check` (offline). `make cloud-up` creates real resources: never run it without a yes
+- Cloud files: `make cloud-check` (offline). `make cloud-smoke` checks a running demo. `make cloud-up` creates real resources: never run it without a yes
 - Networking lab: `make lab` (captures and five faults), `make lab-practice`, `make lab-reveal`
 - Benchmark: `make bench`, `make bench-limits` (run nothing else at the same time)
 - All checks: `make acceptance`

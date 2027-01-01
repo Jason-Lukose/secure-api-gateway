@@ -81,20 +81,29 @@ create one with a Cloud Run job: the key would be written to the logs.
 If the database job cannot connect, the VM was not ready yet. Run the command
 again.
 
-### What to check the first time
+The bootstrap runs with your own login. Everything after it, and `make
+cloud-down`, borrows the rights of the account `gw-deploy` for an hour at a time.
+That is the same limited account that GitHub uses. The first time, it can take
+some minutes until Google accepts this; the script waits for up to 5.
 
-These are not proven. Check each one.
+### Check it
 
-- The tenant addresses work: `https://acme---gateway-NUMBER.us-central1.run.app`.
-- The VM has no public address, and the firewall allows only our subnet (T-83).
-  Do not scan the public addresses: they belong to Google (S-34).
-- The budget exists in the billing page.
-- `terraform plan` run a second time shows no change.
-- The state files contain no password or private key (T-81):
+1. In the console, create a client named `smoke` in tenant `acme`, and a key for
+   it with the scopes `reports:read`, `gateway:webhooks`, and `gateway:events`.
+2. Run this. It asks for the key and does not show it:
 
-      gcloud storage cat gs://PROJECT_ID-tfstate-environment/environment/default.tfstate | grep -c 'PRIVATE KEY'
+       make cloud-smoke PROJECT=your-project-id
 
-  The answer must be `0`.
+It checks the tenant addresses, TLS, sign-in, the caller's address in the logs
+(T-49), a webhook to the metadata address, that the VM is private (T-83), that a
+second `terraform plan` changes nothing, and that the state holds no password or
+private key (T-81). `ok` passed, `FAIL` is wrong, and `??` could not be checked,
+so do not treat it as passed.
+
+Without a key it skips the checks that need one. Revoke the key afterwards.
+
+Check by hand that the budget exists in the billing page. Do not scan the public
+addresses: they belong to Google (S-34).
 
 ## Deploy from GitHub
 

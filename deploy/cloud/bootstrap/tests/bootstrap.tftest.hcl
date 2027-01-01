@@ -54,6 +54,18 @@ variables {
   billing_account      = "000000-000000-000000"
   github_repository_id = "1111111111"
   github_owner_id      = "2222222"
+  laptop_user          = "owner@example.com"
+}
+
+run "only_one_person_borrows_the_deploy_account" {
+  command = apply
+
+  assert {
+    condition = (google_service_account_iam_member.laptop.member == "user:owner@example.com" &&
+      google_service_account_iam_member.laptop.role == "roles/iam.serviceAccountTokenCreator" &&
+    google_service_account_iam_member.laptop.service_account_id == google_service_account.deploy.name)
+    error_message = "One named person may borrow the deploy account, and no other account."
+  }
 }
 
 run "budget_alert" {
