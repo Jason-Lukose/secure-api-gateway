@@ -261,14 +261,14 @@ Google's terms were checked again on 2026-12-31. The [trial](https://docs.cloud.
 | 4.10 | Create the environment and run the cloud checks | Jason starts it, Claude checks | `make cloud-smoke` | 4.9c |
 | 4.11 | Deploy from GitHub Actions, from `main` only | Jason approves, Claude starts it | It works from `main`; another branch is refused (T-82) | 4.10 |
 | 4.12 | Destroy, recreate, destroy again | Jason starts it, Claude checks | Saved output; `check-empty.sh` finds nothing | 4.11 |
-| 4.13 | Architecture review with cost and AWS equivalents | Claude | `docs/ARCHITECTURE_REVIEW.md` | 4.12 |
+| 4.13 | Architecture review with cost and AWS equivalents | Claude | `docs/ARCHITECTURE_REVIEW.md`: written before the run, to be corrected after it | 4.12 |
 
 Jason starts `make cloud-up` and `make cloud-down` in the terminal, because they ask for the sign-in client's secret and for a typed confirmation. Claude never sees or types a password, secret, or card.
 
-**Changes to make first (4.9a)**
+**Changes to make first (4.9a)** (written on 2027-01-01 and tested offline only; nothing has run in a cloud)
 
-1. **A limited account for the laptop too (S-38).** Today `up.sh` and `down.sh` use Jason's own login for the environment, which may do anything. They will borrow the rights of the deploy account (`gw-deploy`) for an hour instead. Only the bootstrap needs the owner. This also proves that the deploy account's rights are enough, before GitHub uses it.
-2. **`make cloud-smoke`.** It does not exist yet. It will check:
+1. **A limited account for the laptop too (S-38).** Before this, `up.sh` and `down.sh` used Jason's own login for the environment, which may do anything. Now they borrow the rights of the deploy account (`gw-deploy`) for an hour instead. Only the bootstrap needs the owner. This also proves that the deploy account's rights are enough, before GitHub uses it.
+2. **`make cloud-smoke`.** It checks:
    - both tenant addresses answer over HTTPS, and plain HTTP gives no data
    - a public route reaches the sample backend, which also proves mutual TLS
    - a protected route refuses a missing key and another tenant's key

@@ -43,9 +43,10 @@
 | S-33 scans | `make vuln` (dependencies), `make secrets`, `make lint` (static checks with gosec), and `npm audit` for the console; all in CI |
 | S-36 networking explained | [NETWORKING.md](NETWORKING.md), from captures made by `make lab` |
 | S-37 five faults | `make lab` breaks, diagnoses, and repairs each one, and fails if the proof is missing; [raw output](results/2026-12-31-networking/README.md) |
-| S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules. Nothing has been created in a cloud |
+| S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules, and runs the scripts against stand-ins to check that only the bootstrap makes changes with the owner's login. Nothing has been created in a cloud |
 | S-39 secrets and a private database | Offline only so far: the Terraform tests check that each program may read only its own secret, that secrets are write-only, and that the database machine has no public address. The real check is in part 4B |
 | S-40 deploy from GitHub | Offline only so far: a Terraform test checks that only this repository's `main` is trusted. The workflow has never run |
+| S-41 architecture review | [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md), written from the design before its first cloud run. Part 4B must confirm or correct it |
 | G-01 `CLAUDE.md` is current | Manual: read at the end of every milestone |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |
@@ -66,4 +67,4 @@ G-12 and G-15 are about AI features, and this project has none.
 
 Known gap in S-29: Go's HTTP server answers malformed requests (400) and oversized headers (431) before gateway code runs. Those responses have no request ID.
 
-Not done: S-41 (architecture review) waits for part 4B. These need a person: S-35 (threat model review), G-17 (video), and two people timing the quick start. See [PEOPLE.md](PEOPLE.md) and [DEMO.md](DEMO.md).
+These need a person: S-35 (threat model review), G-17 (video), and two people timing the quick start. See [PEOPLE.md](PEOPLE.md) and [DEMO.md](DEMO.md).
