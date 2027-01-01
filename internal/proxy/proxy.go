@@ -39,10 +39,11 @@ const (
 	StatusClientClosed = 499
 )
 
-// Proxy holds one connection pool per route and one retry budget per backend.
+// Proxy holds one connection pool per route, and one retry budget and breaker for
+// each backend of each tenant.
 type Proxy struct {
-	handlers   map[string]http.Handler // by route ID
-	budgets    map[string]*budget      // by route ID; routes with the same backend share one
+	handlers   map[config.RouteKey]http.Handler
+	budgets    map[target]*budget
 	breakers   map[target]*breaker
 	checks     map[target]*healthCheck
 	transports []*transport
@@ -69,27 +70,28 @@ type Dialer func(timeout time.Duration) *net.Dialer
 // failing backends carries over. Call Start on the result, then Replace on prev.
 func New(routes []config.Route, opt Options, prev *Proxy) (*Proxy, error) {
 	p := &Proxy{
-		handlers: make(map[string]http.Handler, len(routes)), budgets: make(map[string]*budget, len(routes)),
+		handlers: make(map[config.RouteKey]http.Handler, len(routes)), budgets: make(map[target]*budget),
 		breakers: make(map[target]*breaker), checks: make(map[target]*healthCheck),
 	}
 	if prev == nil {
 		prev = &Proxy{}
 	}
-	budgets := make(map[string]*budget)
 	buffers := newBufferPool()
 	for _, r := range routes {
 		if r.Backend == nil {
 			return nil, fmt.Errorf("route %q: no backend", r.ID)
 		}
-		if _, dup := p.handlers[r.ID]; dup {
+		if _, dup := p.handlers[r.Key()]; dup {
 			return nil, fmt.Errorf("route %q: duplicate id", r.ID)
 		}
-		key := backendKey(r.Backend)
-		if budgets[key] == nil {
-			budgets[key] = newBudget()
+		at := target{tenant: r.Tenant, backend: backendKey(r.Backend)}
+		if p.budgets[at] == nil {
+			// Kept across reloads: a full budget after every route change would
+			// let retries pile up on a failing backend.
+			if p.budgets[at] = prev.budgets[at]; p.budgets[at] == nil {
+				p.budgets[at] = newBudget()
+			}
 		}
-		p.budgets[r.ID] = budgets[key]
-		at := target{tenant: r.Tenant, backend: key}
 		if p.breakers[at] == nil {
 			if p.breakers[at] = prev.breakers[at]; p.breakers[at] == nil {
 				p.breakers[at] = newBreaker(at, opt.Log)
@@ -97,7 +99,7 @@ func New(routes []config.Route, opt Options, prev *Proxy) (*Proxy, error) {
 		}
 		tr := newTransport(r, opt)
 		p.transports = append(p.transports, tr)
-		rt := &retrier{next: tr, budget: budgets[key], breaker: p.breakers[at]}
+		rt := &retrier{next: tr, budget: p.budgets[at], breaker: p.breakers[at]}
 		if r.HealthPath != "" {
 			at.path = r.HealthPath
 			if p.checks[at] == nil {
@@ -107,7 +109,7 @@ func New(routes []config.Route, opt Options, prev *Proxy) (*Proxy, error) {
 			}
 			rt.health = p.checks[at]
 		}
-		p.handlers[r.ID] = newHandler(r, rt, buffers, opt)
+		p.handlers[r.Key()] = newHandler(r, rt, buffers, opt)
 	}
 	return p, nil
 }
@@ -134,7 +136,7 @@ func (p *Proxy) Replace(next *Proxy) {
 
 // Handler returns the handler for a route passed to New.
 func (p *Proxy) Handler(route *config.Route) http.Handler {
-	if h, ok := p.handlers[route.ID]; ok {
+	if h, ok := p.handlers[route.Key()]; ok {
 		return h
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -199,6 +201,7 @@ func newHandler(route config.Route, rt http.RoundTripper, buffers httputil.Buffe
 			}
 			// The caller's spelling may carry a fake port, so send the configured host.
 			pr.Out.Header.Set("X-Forwarded-Host", route.Host)
+			pr.Out.Header.Set(hopHeader, "1")
 			pr.Out.Header.Set(apierr.RequestIDHeader, observe.RequestID(pr.In.Context()))
 			// Continue our own trace. Callers cannot attach a backend to theirs.
 			propagation.TraceContext{}.Inject(pr.In.Context(), propagation.HeaderCarrier(pr.Out.Header))

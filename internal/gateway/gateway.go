@@ -133,9 +133,9 @@ type pipeline struct {
 	proxy    *proxy.Proxy
 	auth     *authenticator
 	tenants  map[string]config.Tenant
-	handlers map[string]http.Handler // by route ID
-	// platform is false when the reserved prefix has nothing behind it.
-	platform bool
+	handlers map[config.RouteKey]http.Handler
+	// platform serves the reserved prefix, or is nil when nothing is behind it.
+	platform http.Handler
 	// refusalTimeout bounds writing the gateway's own short responses.
 	refusalTimeout time.Duration
 	// platformTimeout bounds a whole request to the gateway's own API.
@@ -171,14 +171,13 @@ func (g *Gateway) build(snap *config.Snapshot, known *proxy.Proxy) (*pipeline, e
 	if err != nil {
 		return nil, err
 	}
-	p := &pipeline{router: rt, proxy: px, auth: g.auth, tenants: snap.Tenants, handlers: make(map[string]http.Handler), refusalTimeout: snap.Limits.BodyIdleTimeout + refusalGrace}
+	p := &pipeline{router: rt, proxy: px, auth: g.auth, tenants: snap.Tenants, handlers: make(map[config.RouteKey]http.Handler), refusalTimeout: snap.Limits.BodyIdleTimeout + refusalGrace}
 	for i := range snap.Routes {
 		r := &snap.Routes[i]
-		p.handlers[r.ID] = server.LimitBody(r.MaxBodyBytes, snap.Limits.BodyIdleTimeout, px.Handler(r))
+		p.handlers[r.Key()] = server.LimitBody(r.MaxBodyBytes, snap.Limits.BodyIdleTimeout, px.Handler(r))
 	}
 	if g.deps.Platform != nil {
-		p.platform = true
-		p.handlers[platformRoute] = server.LimitUpload(webhook.MaxEventBytes, snap.Limits.BodyIdleTimeout, platformUpload, g.deps.Platform)
+		p.platform = server.LimitUpload(webhook.MaxEventBytes, snap.Limits.BodyIdleTimeout, platformUpload, g.deps.Platform)
 		p.platformTimeout = platformUpload + platform.StoreTimeout + refusalGrace
 	}
 	return p, nil
@@ -217,6 +216,11 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// previous request. The proxy sets a longer one for forwarded requests.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(p.refusalTimeout))
 
+	if proxy.Looped(r) {
+		observe.SetReason(r.Context(), "a route leads back to the gateway")
+		apierr.Write(w, http.StatusLoopDetected, apierr.CodeLoop, "This request has already passed through the gateway.")
+		return
+	}
 	route, err := p.router.Match(r)
 	switch {
 	case errors.Is(err, router.ErrAmbiguousPath):
@@ -230,7 +234,7 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	scopes, own := route.Scopes, route.ID == platformRoute
 	if own {
-		if !p.platform {
+		if p.platform == nil {
 			apierr.Write(w, http.StatusNotFound, apierr.CodeNoRoute, "No route matches this request.")
 			return
 		}
@@ -274,5 +278,9 @@ func (p *pipeline) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusForbidden, apierr.CodeForbidden, "Access denied.")
 		return
 	}
-	p.handlers[route.ID].ServeHTTP(w, r)
+	if own {
+		p.platform.ServeHTTP(w, r)
+		return
+	}
+	p.handlers[route.Key()].ServeHTTP(w, r)
 }

@@ -100,6 +100,7 @@ func (c *healthCheck) ask(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set(hopHeader, "1")
 	req.Header.Set("User-Agent", "secure-api-gateway-health")
 	res, err := c.next.RoundTrip(req)
 	if err != nil {

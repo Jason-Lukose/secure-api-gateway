@@ -23,6 +23,9 @@ var (
 const (
 	maxHostLength       = 253
 	defaultMaxBodyBytes = 1 << 20
+	// maxTimeout bounds how long one request can hold a connection that all tenants
+	// share. Company admins choose the timeouts of their own routes (T-85).
+	maxTimeout = 5 * time.Minute
 )
 
 // build applies defaults and checks every rule, recording problems in p.
@@ -34,7 +37,7 @@ func (p *problems) build(file fileConfig) *Snapshot {
 		p.add("routes: at least one route is required")
 	}
 
-	ids := map[string]bool{}
+	ids := map[RouteKey]bool{}
 	hostTenant := map[string]string{} // a host identifies exactly one tenant
 	matches := map[string]string{}    // host+path_prefix -> route name
 	for i, fr := range file.Routes {
@@ -42,10 +45,10 @@ func (p *problems) build(file fileConfig) *Snapshot {
 		route := p.route(name, fr)
 		snap.Routes = append(snap.Routes, route)
 
-		if ids[route.ID] && route.ID != "" {
-			p.add("%sid: used by more than one route", name)
+		if ids[route.Key()] && route.ID != "" {
+			p.add("%sid: used by more than one route of this tenant", name)
 		}
-		ids[route.ID] = true
+		ids[route.Key()] = true
 
 		if _, ok := snap.Tenants[route.Tenant]; !ok && route.Tenant != "" {
 			if len(file.Tenants) > 0 {
@@ -160,6 +163,13 @@ func (p *problems) route(name string, fr fileRoute) Route {
 		FirstByte:    p.duration(name+"timeouts.first_byte", t.FirstByte, 10*time.Second),
 		ResponseIdle: p.duration(name+"timeouts.response_idle", t.ResponseIdle, 30*time.Second),
 		Total:        p.duration(name+"timeouts.total", t.Total, 60*time.Second),
+	}
+	for field, d := range map[string]time.Duration{
+		"connect": timeouts.Connect, "first_byte": timeouts.FirstByte, "response_idle": timeouts.ResponseIdle, "total": timeouts.Total,
+	} {
+		if d > maxTimeout {
+			p.add("%stimeouts.%s: must be at most %s", name, field, maxTimeout)
+		}
 	}
 	if timeouts.Connect > timeouts.Total {
 		p.add("%stimeouts.connect: %s is larger than timeouts.total %s", name, timeouts.Connect, timeouts.Total)

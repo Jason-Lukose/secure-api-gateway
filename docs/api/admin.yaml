@@ -163,10 +163,10 @@ components:
         backend: { type: string, description: "Origin, such as https://orders.example.com. No user name or password" }
         health_path: { type: string, description: Empty for no health check }
         max_body_bytes: { type: integer }
-        connect_timeout_ms: { type: integer }
-        first_byte_timeout_ms: { type: integer }
-        response_idle_timeout_ms: { type: integer }
-        total_timeout_ms: { type: integer }
+        connect_timeout_ms: { type: integer, minimum: 1, maximum: 300000 }
+        first_byte_timeout_ms: { type: integer, minimum: 1, maximum: 300000 }
+        response_idle_timeout_ms: { type: integer, minimum: 1, maximum: 300000 }
+        total_timeout_ms: { type: integer, minimum: 1, maximum: 300000 }
     Endpoint:
       type: object
       required: [id, client_id, url, event_types, enabled, disabled_reason, failing_since, created_at]

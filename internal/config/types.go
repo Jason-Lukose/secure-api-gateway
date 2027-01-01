@@ -69,6 +69,12 @@ type Limits struct {
 	MaxPerAddress     int // of those, how many one address may hold; 0 for no limit
 }
 
+// RouteKey names one route. Two tenants may use the same ID.
+type RouteKey struct{ Tenant, ID string }
+
+// Key returns the route's name among all routes.
+func (r *Route) Key() RouteKey { return RouteKey{r.Tenant, r.ID} }
+
 // Route sends requests for Host and PathPrefix to Backend.
 type Route struct {
 	ID           string
