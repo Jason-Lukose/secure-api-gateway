@@ -1,6 +1,6 @@
 # Threat model
 
-Date: 2026-12-29. Scope: the gateway through Milestone 2, with notes for later milestones.
+Date: 2026-12-29, extended in Milestones 3 and 4. Scope: the gateway, webhooks, console, and the planned cloud setup.
 Status: written before any Milestone 2 code (S-31). **No person has reviewed it yet** (S-35).
 
 This model covers the design and names a test for each defence. `make check-threats` fails if a test marked built does not exist.

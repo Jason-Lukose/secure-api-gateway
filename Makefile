@@ -125,4 +125,5 @@ acceptance: up ## Run every check except the benchmarks
 	$(MAKE) -j lint test vuln secrets stack sdk-typescript sdk-python TESTFLAGS=-count=1
 	$(MAKE) cloud-check console-test # the browser tests need the machine to themselves
 	$(MAKE) console-e2e
+	$(MAKE) lab
 	$(MAKE) fuzz

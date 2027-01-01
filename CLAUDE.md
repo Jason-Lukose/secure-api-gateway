@@ -5,9 +5,9 @@ For companies that expose APIs to partners and need consistent sign-in, limits, 
 The gateway sits in front of their APIs: it checks who is calling, enforces limits, forwards safe requests, and delivers signed webhooks.
 
 ## Current status
-Milestone: 4 (Cloud and console). Part 4A (laptop) and Milestones 1 to 3 are merged, so the MVP is complete.
-Done: proxy, limits, sign-in, tenant isolation, signed webhooks with retries and replay, webhook API, both SDKs, quick start, console, audit log, mutual TLS, circuit breaker, Terraform (offline checks only).
-Next: part 4B (cloud) is planned in PLAN.md and needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
+Milestone: 5 (Proof), on the laptop. Milestones 1 to 3 and part 4A are merged. Jason chose to skip part 4B (cloud) for now.
+Done: proxy, limits, sign-in, tenant isolation, webhooks, both SDKs, console, audit log, mutual TLS, circuit breaker, Terraform (offline checks only), attack tests, networking lab, case study, video script.
+Next: what needs people (`docs/PEOPLE.md`, `docs/DEMO.md`), then 4B, planned in PLAN.md. 4B needs a separate yes from Jason: ask before touching cloud, billing, or accounts.
 Jason asked to keep moving and to hold every quiz until the end of the project.
 Known issues:
 - Responses that Go sends before our code runs (400 malformed, 431 headers) have no request ID.
@@ -18,7 +18,7 @@ Known issues:
 - Many slow (not failing) endpoints of one tenant slow down its other partners' events (ADR 18).
 - Every route change closes the idle backend connections of all tenants.
 - One gateway cannot stand behind another: `X-Gateway-Hop` marks loops (ADR 3).
-- G-16 demo GIF and G-17 video are not made.
+- No person has reviewed the threat model, timed the quick start, or recorded the G-17 video.
 
 ## Commands
 - Setup: `make setup`
@@ -30,6 +30,7 @@ Known issues:
 - Webhooks and SDKs: `make quickstart`, `make partner-demo`, `make sdk-typescript`, `make sdk-python`
 - Console: `make console-build`, then `make console`. Checks: `make console-test` (mock), `make console-e2e` (real)
 - Cloud files: `make cloud-check` (offline). `make cloud-up` creates real resources: never run it without a yes
+- Networking lab: `make lab` (captures and five faults), `make lab-practice`, `make lab-reveal`
 - Benchmark: `make bench`, `make bench-limits` (run nothing else at the same time)
 - All checks: `make acceptance`
 - Tear down: `make down` stops leftover local processes. Cloud: `make cloud-down PROJECT=...`
@@ -63,6 +64,7 @@ Webhooks: publish at `/_gateway/v1` (same steps, then `internal/platform`) -> Po
 - `config/routes.yaml`: local demo routes
 - `scripts/local.sh`: behind `make run` and `make smoke`
 - `bench/`: load test and result summary
+- `lab/`: networking lab, in containers without internet access
 - `docs/`: ADRs, results, `ACCEPTANCE.md`, `CONTRACTS.md`
 
 A **tenant** is a company that exposes APIs through the gateway. It owns its routes, partner clients, keys, webhook endpoints, and console users.

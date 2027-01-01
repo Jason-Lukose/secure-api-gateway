@@ -299,6 +299,27 @@ Jason starts `make cloud-up` and `make cloud-down` in the terminal, because they
 - Before 4B: approve the plan, say whether the free trial is available (never paid for Google Cloud, Maps Platform, or Firebase, and no earlier trial), and allow installing `gcloud`. Jason creates the account and enters any card details, never Claude.
 - As before, I ask before merging into `main`. Quizzes wait for the end of the project.
 
+## Milestone 5: Proof
+
+Status: started on 2026-12-31, before part 4B, because Jason chose to skip the cloud for now. Laptop only.
+
+**Goal:** show that the gateway holds up, and explain it to others.
+
+**Requirements covered:** S-32 to S-37, G-16 to G-18.
+
+| # | Task | Proof |
+|---|---|---|
+| 5.1 | Attack tests for everything S-32 lists. Missing until now: bodies that are too large or never come | `make attack`. Without the limits, the new test fails |
+| 5.2 | Networking lab with captures and five faults (S-36, S-37) | `make lab`, `docs/NETWORKING.md`, raw output in `docs/results/` |
+| 5.3 | Practice: one random fault to find | `make lab-practice`, `make lab-reveal` |
+| 5.4 | README with a console picture, and a one-page case study (G-16, G-18) | Read |
+| 5.5 | Video script (G-17) | `docs/DEMO.md` |
+| 5.6 | Forms for the testers and the threat model reviewer (S-35) | `docs/PEOPLE.md` |
+
+**The lab's tools** (tcpdump, dig, curl, openssl, dnsmasq, iptables, nc, ss) come from Alpine Linux's package server and live only in a container.
+
+**What only Jason can do:** record the video, find two testers and a reviewer, diagnose one fault live, and answer the quizzes. S-41 stays with part 4B.
+
 ## Versions checked on 2026-12-29
 
 | Tool | Current stable | Plan |

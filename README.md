@@ -2,7 +2,13 @@
 
 Companies that open their APIs to partners need the same things in front of every service: sign-in, limits, logs, safe forwarding, and events that arrive. This gateway does that work in one place, so each backend does not have to.
 
-**Status:** Milestones 1 (proxy), 2 (access), and 3 (webhooks and SDKs) of 5 are built, and so is the laptop half of 4 (admin console, audit log, mutual TLS to backends). The cloud files exist but have never been run. Callers still reach the gateway without TLS, so it only listens on `127.0.0.1`.
+**Status:** built and tested on a laptop: proxy, access, webhooks, SDKs, admin console, audit log, and attack tests. The cloud files exist but have never been run. Callers still reach the gateway without TLS, so it only listens on `127.0.0.1`.
+
+![The console's overview page: 2,090 requests in the last hour, with charts for errors, rate limits, and refusals](docs/images/console-overview.png)
+
+*The admin console, running locally with made-up traffic. Most of the refusals come from the attack tests.*
+
+Short on time? Read the [one-page case study](docs/CASE_STUDY.md).
 
 ## Quick start
 
@@ -124,8 +130,9 @@ One client spread its calls over three gateways for 30 seconds. At limits of 1,5
 
 ## Development
 
-Run `make help` for all commands. `make lint` needs only Go. `make test`, `make smoke`, and `make attack` also need `make up`. `make console-test` needs Node, and `make cloud-check` needs [Terraform](https://developer.hashicorp.com/terraform/install). `make secrets` needs [gitleaks](https://github.com/gitleaks/gitleaks), and `make bench` needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
+Run `make help` for all commands. `make lint` needs only Go. `make test`, `make smoke`, and `make attack` also need `make up`. `make lab` needs Docker. `make console-test` needs Node, and `make cloud-check` needs [Terraform](https://developer.hashicorp.com/terraform/install). `make secrets` needs [gitleaks](https://github.com/gitleaks/gitleaks), and `make bench` needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
 
+- What happens on the network, and five faults diagnosed: [docs/NETWORKING.md](docs/NETWORKING.md)
 - Design decisions: [docs/adr](docs/adr)
 - What could go wrong and what stops it: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 - The console's API: [admin.yaml](docs/api/admin.yaml)
