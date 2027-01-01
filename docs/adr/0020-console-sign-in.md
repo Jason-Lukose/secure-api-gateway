@@ -20,3 +20,5 @@ For access: anyone from an email domain, or only invited people.
 - When the console's database is down, nobody can sign in.
 - A person belongs to one company only.
 - Signing out ends our session, not the one at Google.
+
+**Added on 2026-12-30, after the review.** One address may finish 30 sign-ins a minute, counted in memory. People behind one shared address share that limit, and an attacker with many addresses can still slow down sign-in.

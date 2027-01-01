@@ -15,6 +15,7 @@ import (
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/apierr"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
 )
 
 // Config holds the console's settings.
@@ -33,9 +34,11 @@ type app struct {
 	host     string // as in the Host header, without a default port
 	scheme   string
 	provider *provider
-	pages    *pages // nil: the API only
-	sameSite *http.CrossOriginProtection
-	mux      *http.ServeMux
+	// callbacks limits sign-ins by address, in memory: one console runs at a time.
+	callbacks *ratelimit.Limiter
+	pages     *pages // nil: the API only
+	sameSite  *http.CrossOriginProtection
+	mux       *http.ServeMux
 }
 
 // New returns the console. It does not contact the identity provider: that
@@ -47,7 +50,7 @@ func New(ctx context.Context, cfg Config, st Store, log *slog.Logger) (http.Hand
 	}
 	s := &app{
 		store: st, log: log, scheme: u.Scheme, host: plainHost(u.Scheme, u.Host),
-		sameSite: http.NewCrossOriginProtection(),
+		sameSite: http.NewCrossOriginProtection(), callbacks: ratelimit.New(nil, 0),
 	}
 	s.origin = u.Scheme + "://" + s.host
 	if s.provider, err = newProvider(cfg, s.origin+"/auth/callback"); err != nil {

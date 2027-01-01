@@ -231,6 +231,7 @@ type fakeIDP struct {
 	codes  map[string]url.Values // the authorization request for each unused code
 	issued []string              // codes and ID tokens, which must not reach a log
 	email  string
+	found  func(map[string]any)                              // changes the discovery document
 	claims func(jwt.MapClaims)                               // changes the claims
 	sign   func(jwt.MapClaims) (string, error)               // replaces the signature
 	token  func(w http.ResponseWriter, r *http.Request) bool // true: it answered
@@ -252,10 +253,14 @@ func newIDP(t *testing.T) *fakeIDP {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		doc := map[string]any{
 			"issuer": p.URL, "authorization_endpoint": p.URL + "/auth", "token_endpoint": p.URL + "/token", "jwks_uri": p.URL + "/keys",
 			"id_token_signing_alg_values_supported": []string{"RS256", "HS256", "none"},
-		})
+		}
+		if p.found != nil {
+			p.found(doc)
+		}
+		_ = json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
 		b64 := base64.RawURLEncoding.EncodeToString

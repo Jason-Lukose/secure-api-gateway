@@ -18,7 +18,10 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/ratelimit"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
 const (
@@ -29,6 +32,10 @@ const (
 	maxCallbacks    = 16 // sign-ins that may talk to the provider at once
 	maxClaim        = 255
 )
+
+// callbackLimit is for one address. Finishing a sign-in needs one of the few slots,
+// which one visitor could otherwise keep busy for everyone (T-87).
+var callbackLimit = config.RateLimit{PerMinute: 30, Burst: 10}
 
 // provider talks to the identity provider.
 type provider struct {
@@ -203,6 +210,10 @@ func (s *app) identify(r *http.Request) (Login, error) {
 		return Login{}, errors.New("no code")
 	}
 
+	visitor := ratelimit.Key{Route: "/auth/callback", Subject: server.CallerGroup(r.RemoteAddr)}
+	if d, err := s.callbacks.Allow(r.Context(), visitor, callbackLimit, config.RedisDownLocal, false); err != nil || !d.Allowed {
+		return Login{}, errors.New("too many sign-ins from this address")
+	}
 	select {
 	case s.provider.slots <- struct{}{}:
 		defer func() { <-s.provider.slots }()

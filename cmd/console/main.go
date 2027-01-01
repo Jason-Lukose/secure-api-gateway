@@ -134,10 +134,12 @@ func start(ctx context.Context, getenv func(string) string, open func(context.Co
 		return err
 	}
 	limits := config.DefaultLimits()
+	h = observe.Middleware(log, tp, h, nil)
 	if set.cloudRun {
-		limits.MaxPerAddress = 0 // every connection comes from Google's front end
+		h = server.BehindCloudRun(h) // first: the log and the sign-in limit need the caller's address
+		limits.MaxPerAddress = 0     // every connection comes from Google's front end
 	}
-	srv := server.New(set.listen, limits, observe.Middleware(log, tp, h, nil))
+	srv := server.New(set.listen, limits, h)
 	srv.WriteTimeout = writeTimeout
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", set.listen)
 	if err != nil {
