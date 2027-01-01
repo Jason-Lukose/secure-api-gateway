@@ -91,7 +91,13 @@ func issuerClient(t *testing.T) *http.Client {
 
 func issue(t *testing.T, audience, scope string) string {
 	t.Helper()
-	res, err := issuerClient(t).PostForm("https://127.0.0.1:9443/token", url.Values{"client_id": {"partner-9"}, "audience": {audience}, "scope": {scope}})
+	return issueFor(t, audience, scope, "5m")
+}
+
+// issueFor makes a token that lasts ttl. Below zero, it has already expired.
+func issueFor(t *testing.T, audience, scope, ttl string) string {
+	t.Helper()
+	res, err := issuerClient(t).PostForm("https://127.0.0.1:9443/token", url.Values{"client_id": {"partner-9"}, "audience": {audience}, "scope": {scope}, "ttl": {ttl}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +166,7 @@ func TestAttack_ForgedTokens(t *testing.T) {
 		"added scope":           parts[0] + "." + richer + "." + parts[2],
 		"signature removed":     parts[0] + "." + parts[1] + ".",
 		"other audience":        issue(t, "billing-api", "orders:read"),
+		"expired":               issueFor(t, "acme-api", "orders:read", "-5m"),
 	} {
 		if code, _, body := call(t, "GET", acme, "/orders/echo", "Authorization", "Bearer "+tok); code != 401 {
 			t.Errorf("%s: %d %s", name, code, body)
@@ -315,5 +322,55 @@ func TestAttack_SlowHeadersAndOddMethods(t *testing.T) {
 		if s := status(raw(t, req)); s == "200" || s == "101" {
 			t.Errorf("%.40q: %s", req, s)
 		}
+	}
+}
+
+// Bodies larger than the route allows, and a body that never comes (S-32).
+func TestAttack_OversizedAndSlowBodies(t *testing.T) {
+	head := "POST /status/echo HTTP/1.1\r\nHost: " + acme + "\r\n"
+	if s := status(raw(t, head+"Content-Length: 99999999999\r\n\r\nx")); s != "413" {
+		t.Errorf("a declared size of 100 GB: %s", s)
+	}
+	// Without a declared size, the gateway must count.
+	pr, pw := io.Pipe()
+	var sent atomic.Int64
+	go func() {
+		chunk := make([]byte, 64<<10)
+		for sent.Load() < 64<<20 {
+			n, err := pw.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+		_ = pw.Close()
+	}()
+	req, err := http.NewRequest("POST", "http://"+target(t)+"/status/echo", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = acme
+	// The gateway may also cut the connection before the answer is read.
+	if res, err := http.DefaultTransport.RoundTrip(req); err == nil {
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Errorf("an endless body: %d", res.StatusCode)
+		}
+	}
+	if n := sent.Load(); n > 16<<20 {
+		t.Errorf("the gateway took %d MiB of a body that may have 1", n>>20)
+	}
+
+	c, err := net.Dial("tcp", target(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	_, _ = io.WriteString(c, head+"Content-Length: 1000\r\n\r\nonly this")
+	_ = c.SetReadDeadline(start.Add(25 * time.Second))
+	reply, _ := bufio.NewReader(c).ReadString('\n')
+	if s := status(reply); s == "200" || time.Since(start) > 20*time.Second {
+		t.Errorf("a body that never comes: %s after %v", s, time.Since(start))
 	}
 }

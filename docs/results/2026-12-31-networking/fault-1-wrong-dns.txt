@@ -1,0 +1,29 @@
+
+# Symptom
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"error":{"code":"backend_unavailable","message":"The backend is unavailable."},"request_id":"MGDUANPUHS26JYVLPDLLYIMVR7"}
+
+status 502 after 0.004192 s
+
+# What the gateway logged
+{"time":"2027-01-01T01:41:24.777131Z","level":"WARN","msg":"backend request failed","request_id":"MGDUANPUHS26JYVLPDLLYIMVR7","error":"dial tcp 10.77.0.53:9444: connect: connection refused"}
+{"time":"2027-01-01T01:41:24.777717958Z","level":"INFO","msg":"request","request_id":"MGDUANPUHS26JYVLPDLLYIMVR7","trace_id":"","method":"GET","host":"api.acme.test:8080","path":"/orders/ok","status":502,"bytes":123,"duration_ms":3.226,"tenant":"acme","route":"orders","retries":1,"remote_ip":"127.0.0.1","client_request_id":""}
+
+# Which address does the name have?
+$ dig +noall +answer backend.lab.test
+backend.lab.test.	1	IN	A	10.77.0.53
+
+# Does anything listen there?
+$ nc -zv -w 3 backend.lab.test 9444
+nc: connect to backend.lab.test (10.77.0.53) port 9444 (tcp) failed: Connection refused
+(exit code 1)
+
+# Proof: the right address works, with the same name in TLS
+$ curl -s --cacert /lab/certs/ca.pem --cert /lab/certs/client.pem --key /lab/certs/client-key.pem --resolve backend.lab.test:9444:10.77.0.10 https://backend.lab.test:9444/ok
+{"status":"ok"}
+
+# Repaired: the same request
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"status":"ok"}
+
+status 200 after 0.006964 s

@@ -1,0 +1,32 @@
+
+# Symptom
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"error":{"code":"backend_unavailable","message":"The backend is unavailable."},"request_id":"PXDXRFJC44ECL7T7ZJHB63MFGW"}
+
+status 502 after 0.030172 s
+
+# What the gateway logged
+{"time":"2027-01-01T01:41:26.599378042Z","level":"WARN","msg":"backend request failed","request_id":"PXDXRFJC44ECL7T7ZJHB63MFGW","error":"tls: failed to verify certificate: x509: certificate has expired or is not yet valid: current time 2027-01-01T01:41:26Z is after 2025-12-31T00:00:00Z"}
+{"time":"2027-01-01T01:41:26.599923792Z","level":"INFO","msg":"request","request_id":"PXDXRFJC44ECL7T7ZJHB63MFGW","trace_id":"","method":"GET","host":"api.acme.test:8080","path":"/orders/ok","status":502,"bytes":123,"duration_ms":28.89,"tenant":"acme","route":"orders","retries":1,"remote_ip":"127.0.0.1","client_request_id":""}
+
+# Is the port open?
+$ nc -zv -w 3 backend.lab.test 9444
+Connection to backend.lab.test (10.77.0.10) 9444 port [tcp/*] succeeded!
+
+# Who is it, and until when?
+$ echo | openssl s_client -connect backend.lab.test:9444 -servername backend.lab.test -CAfile /lab/certs/ca.pem -cert /lab/certs/client.pem -key /lab/certs/client-key.pem 2>/dev/null | openssl x509 -noout -subject -dates; date -u
+subject=CN=backend.lab.test
+notBefore=Jan  1 00:00:00 2020 GMT
+notAfter=Dec 31 00:00:00 2025 GMT
+Fri Jan  1 01:41:26 UTC 2027
+
+# Proof: the check of the date is what fails
+$ echo | openssl s_client -connect backend.lab.test:9444 -servername backend.lab.test -CAfile /lab/certs/ca.pem -cert /lab/certs/client.pem -key /lab/certs/client-key.pem 2>&1 | grep -m 2 -i 'verif.*error\|verify return code'
+verify error:num=10:certificate has expired
+Verification error: certificate has expired
+
+# Repaired: the same request
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"status":"ok"}
+
+status 200 after 0.009332 s

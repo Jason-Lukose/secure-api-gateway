@@ -1,0 +1,32 @@
+
+# Symptom
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+
+status 000 after 8.006656 s
+(exit code 28)
+
+# Lines for /orders/ok in the gateway log during those 8 seconds: 0
+
+# TCP still connects, because the kernel accepts for the program
+$ nc -zv -w 3 127.0.0.1 8080
+Connection to 127.0.0.1 8080 port [tcp/http-alt] succeeded!
+
+# Open connections to the gateway, whose limit here is 20
+$ ss -Htn state established "( dport = :8080 )" | wc -l
+20
+
+# Who holds them? (program and count)
+$ ss -Htnp state established "( dport = :8080 )" | grep -o "((\"[a-z]*\"" | sort | uniq -c
+     20 (("nc"
+
+# Proof: once they let go, the same request works
+$ pkill -f "[h]old.sh"; pkill -x nc; sleep 1; curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"status":"ok"}
+
+status 200 after 0.000915 s
+
+# Repaired: the same request
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"status":"ok"}
+
+status 200 after 0.007202 s

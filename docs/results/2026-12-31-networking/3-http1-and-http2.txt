@@ -1,0 +1,10 @@
+
+# 20 requests at once with http1.1, 100 ms each in the backend
+time: about 160 ms
+new TCP connections: 20
+packets: 319
+
+# 20 requests at once with http2, 100 ms each in the backend
+time: about 110 ms
+new TCP connections: 1
+packets: 78

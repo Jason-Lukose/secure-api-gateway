@@ -1,0 +1,33 @@
+# The networking lab: a private network without internet. Nothing is published to
+# this computer. `box` runs the gateway and is where you type commands.
+name: gateway-lab
+x-lab: &lab
+  image: gateway-lab-tools
+  init: true
+  volumes: ["../tmp/lab:/lab", "./:/conf:ro"]
+services:
+  dns:
+    <<: *lab
+    command: sh -c "cp /conf/hosts /tmp/hosts && exec dnsmasq --keep-in-foreground --no-resolv --no-hosts --addn-hosts=/tmp/hosts --local=/test/ --local-ttl=1 --log-facility=- --user=root"
+    networks: { lab: { ipv4_address: 10.77.0.53 } }
+  backend:
+    <<: *lab
+    command: /lab/bin/samplebackend -addr 127.0.0.1:9001 -tls-addr 0.0.0.0:9444
+    environment: { BACKEND_TLS_DIR: /lab/certs, BACKEND_SLOW_FILE: /tmp/slow }
+    cap_add: [NET_ADMIN] # for the blocked port
+    networks: { lab: { ipv4_address: 10.77.0.10 } }
+  box:
+    <<: *lab
+    # Only our own DNS server, so that lookups are real packets on port 53.
+    command: sh -c "echo nameserver 10.77.0.53 >/etc/resolv.conf && exec /lab/bin/gateway -config /conf/routes.yaml"
+    environment:
+      BACKEND_TLS_FILE: /conf/backend-tls.yaml
+      GATEWAY_ALLOW_PRIVATE: 10.77.0.0/24
+      GATEWAY_MAX_CONNECTIONS: "20" # small, so that the lab can use them all up
+    cap_add: [NET_ADMIN, NET_RAW] # for tcpdump
+    depends_on: [dns, backend]
+    networks: { lab: { ipv4_address: 10.77.0.20 } }
+networks:
+  lab:
+    internal: true
+    ipam: { config: [{ subnet: 10.77.0.0/24 }] }

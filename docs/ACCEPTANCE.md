@@ -39,6 +39,10 @@
 | Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md), [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md), and [2026-12-30 console review](results/2026-12-30-console-review.md) name the test or check for each |
 | S-30 traffic charts | `TestS30_*` in `internal/traffic`, `internal/store`, `cmd/gateway`, `internal/gateway` |
 | S-31 threat model | [THREAT_MODEL.md](THREAT_MODEL.md); `make check-threats`, also part of `make lint` |
+| S-32 attack tests | `make attack`, also in CI: expired and altered tokens, wrong audience, changed algorithm, faked headers, other tenants, oversized bodies, slow clients, webhook replay, private addresses |
+| S-33 scans | `make vuln` (dependencies), `make secrets`, `make lint` (static checks with gosec), and `npm audit` for the console; all in CI |
+| S-36 networking explained | [NETWORKING.md](NETWORKING.md), from captures made by `make lab` |
+| S-37 five faults | `make lab` breaks, diagnoses, and repairs each one, and fails if the proof is missing; [raw output](results/2026-12-31-networking/README.md) |
 | S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules. Nothing has been created in a cloud |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |
@@ -47,3 +51,5 @@
 | G-09, G-10 recorded benchmark | `make bench`, `make bench-limits`; results in `docs/results/` |
 
 Known gap in S-29: Go's HTTP server answers malformed requests (400) and oversized headers (431) before gateway code runs. Those responses have no request ID.
+
+Not done, because they need a person: S-35 (threat model review), G-17 (video), and two people timing the quick start. See [PEOPLE.md](PEOPLE.md) and [DEMO.md](DEMO.md).

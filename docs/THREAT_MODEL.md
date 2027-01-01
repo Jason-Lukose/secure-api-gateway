@@ -1,6 +1,6 @@
 # Threat model
 
-Date: 2026-12-29. Scope: the gateway through Milestone 2, with notes for later milestones.
+Date: 2026-12-29, extended in Milestones 3 and 4. Scope: the gateway, webhooks, console, and the planned cloud setup.
 Status: written before any Milestone 2 code (S-31). **No person has reviewed it yet** (S-35).
 
 This model covers the design and names a test for each defence. `make check-threats` fails if a test marked built does not exist.
@@ -187,7 +187,7 @@ Two new boundaries. **B8:** an admin's browser talks to the console. **B9:** Goo
 | T-80 | D | Counting traffic slows requests, or invented routes fill the table | Counts stay in memory and are saved in the background; only configured routes are counted; deleted after 30 days | `TestS30_CountsAreBounded`, `TestS30_UnknownRoutesAreDropped`, `TestS30_OldCountsArePurged` | built |
 | T-81 | I | A cloud secret ends up in Terraform state, an image, or a log | Write-only arguments; each program may read only its own secret | Check of the plan and state in 4B | later: 4B |
 | T-82 | E | Someone else's GitHub workflow deploys to our project | The trust names this repository and `main` only; no key files | Refused deploy in 4B | later: 4B |
-| T-83 | I | Postgres or Redis is reachable from the internet | The VM has no public address, and the firewall allows only our subnet | Port scan in 4B | later: 4B |
+| T-83 | I | Postgres or Redis is reachable from the internet | The VM has no public address, and the firewall allows only our subnet | Check of addresses and firewall rules in 4B | later: 4B |
 | T-84 | D, I | A company takes the ID that another company's route needs, or learns which IDs others use | A route ID is unique within its tenant only | `TestT84_RouteIDsBelongToTheTenant`, `TestT84_SameRouteIDInTwoTenants` | built |
 | T-85 | D | A company points a route at the gateway itself, so that one request goes round until no connection is left | Every forwarded request is marked, and a marked request is refused; no timeout may be longer than 5 minutes | `TestT85_LoopStopsAtOnce`, `TestConfig_RejectedNumbersAndDurations` | built |
 | T-86 | D | A company makes so many routes or health checks that reloads slow down for everyone, or that the checks attack someone | In the console, at most 200 routes and 10 different health checks for each tenant | `TestT86_TenantLimits` | built |

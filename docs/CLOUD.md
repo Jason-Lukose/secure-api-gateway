@@ -86,7 +86,8 @@ again.
 These are not proven. Check each one.
 
 - The tenant addresses work: `https://acme---gateway-NUMBER.us-central1.run.app`.
-- The VM has no public address, and a port scan finds no database (T-83).
+- The VM has no public address, and the firewall allows only our subnet (T-83).
+  Do not scan the public addresses: they belong to Google (S-34).
 - The budget exists in the billing page.
 - `terraform plan` run a second time shows no change.
 - The state files contain no password or private key (T-81):
