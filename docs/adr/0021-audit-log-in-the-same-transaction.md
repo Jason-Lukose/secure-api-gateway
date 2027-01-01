@@ -17,3 +17,5 @@ Option 3. If the entry cannot be written, the change does not happen. Each progr
 - New code could forget its entry, so a test goes through every change the console can make.
 - The owner of the database can still alter the log. A copy outside the database would stop that; we do not have one.
 - `gatewayctl` takes the operator's name from the computer. It is a note, not proof.
+
+**Added on 2026-12-30, after the review.** Turning on an endpoint with many old deliveries runs in several transactions, one for each batch it gives up. The first batch gets an entry with `finished: false`, and the end gets the normal one. If it stops half way, the log still says who began it.

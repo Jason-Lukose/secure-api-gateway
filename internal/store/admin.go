@@ -109,6 +109,13 @@ func (a *Admin) Apply(ctx context.Context, snap *config.Snapshot) error {
 		if err := q.LockApply(ctx); err != nil {
 			return fmt.Errorf("lock: %w", err)
 		}
+		// All locks first, in one order, so that a console change can never wait for
+		// us while we wait for it.
+		for _, id := range tenants {
+			if err := q.LockRoutes(ctx, id); err != nil {
+				return fmt.Errorf("lock routes: %w", err)
+			}
+		}
 		// Remove every listed tenant's old rows before adding any new ones, so
 		// that a host can move between two of them.
 		details := map[string]map[string]any{}
@@ -152,11 +159,8 @@ type settings struct {
 }
 
 // clearTenant creates the tenant if it is new, and otherwise returns and removes
-// its settings. The console cannot change its routes until the transaction ends.
+// its settings. The caller holds the lock on its routes.
 func clearTenant(ctx context.Context, q *db.Queries, id string) (old settings, isNew bool, err error) {
-	if err := q.LockRoutes(ctx, id); err != nil {
-		return old, false, fmt.Errorf("lock routes: %w", err)
-	}
 	n, err := q.InsertTenant(ctx, id)
 	if err != nil {
 		return old, false, err

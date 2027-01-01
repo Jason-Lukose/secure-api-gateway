@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/config"
@@ -15,8 +17,15 @@ import (
 	"github.com/Jason-Lukose/secure-api-gateway/internal/webhook"
 )
 
-// CreateRoute implements console.Store. Route IDs are unique across all tenants,
-// so ErrExists can also mean another tenant's route.
+// What one tenant may make in the console. All tenants share the gateway's memory,
+// its reloads, and its health checks, which run without any caller (T-86). The
+// operator's Apply is not limited.
+const (
+	maxRoutes       = 200
+	maxHealthChecks = 10
+)
+
+// CreateRoute implements console.Store.
 func (s *ConsoleStore) CreateRoute(ctx context.Context, c console.Change, r config.Route) error {
 	return s.change(ctx, "create route", c, func(q *db.Queries) (*entry, error) {
 		routes, i, err := lockRoutes(ctx, q, c.By.Tenant, r.ID)
@@ -108,6 +117,9 @@ func lockRoutes(ctx context.Context, q *db.Queries, tenant, id string) ([]config
 // returns r as the route file would have loaded it.
 func checkRoute(ctx context.Context, q *db.Queries, tenant string, routes []config.Route, i int, r config.Route) (config.Route, error) {
 	r.Tenant = tenant
+	if i == len(routes) && len(routes) >= maxRoutes {
+		return config.Route{}, &console.InvalidError{Message: fmt.Sprintf("this company already has %d routes, the most it can have", maxRoutes)}
+	}
 	next := append(slices.Clone(routes[:i]), r)
 	if i < len(routes) {
 		next = append(next, routes[i+1:]...)
@@ -120,6 +132,9 @@ func checkRoute(ctx context.Context, q *db.Queries, tenant string, routes []conf
 	if err != nil {
 		return config.Route{}, &console.InvalidError{Message: err.Error()}
 	}
+	if n := healthChecks(checked); n > maxHealthChecks && n > healthChecks(routes) {
+		return config.Route{}, &console.InvalidError{Message: fmt.Sprintf("health_path: routes can have at most %d different health checks", maxHealthChecks)}
+	}
 	hosts, err := q.TenantHosts(ctx, tenant)
 	if err != nil {
 		return config.Route{}, err
@@ -128,6 +143,18 @@ func checkRoute(ctx context.Context, q *db.Queries, tenant string, routes []conf
 		return config.Route{}, console.ErrHost
 	}
 	return checked[i], nil
+}
+
+// healthChecks counts what the gateway would ask regularly. Routes with the same
+// backend and path share one check.
+func healthChecks(routes []config.Route) int {
+	seen := map[string]bool{}
+	for _, r := range routes {
+		if r.HealthPath != "" {
+			seen[strings.ToLower(r.Backend.Scheme+"://"+r.Backend.Host)+r.HealthPath] = true
+		}
+	}
+	return len(seen)
 }
 
 func routeError(err error) error {
@@ -235,6 +262,7 @@ func (s *ConsoleStore) disableEndpoint(ctx context.Context, c console.Change, id
 }
 
 func (s *ConsoleStore) enableEndpoint(ctx context.Context, c console.Change, id string) (out webhook.Endpoint, err error) {
+	recorded := false
 	err = untilEnabled(ctx, func() (done bool, failed int64, err error) {
 		err = s.change(ctx, "enable endpoint", c, func(q *db.Queries) (*entry, error) {
 			client, err := q.EndpointClient(ctx, db.EndpointClientParams{TenantID: c.By.Tenant, ID: id})
@@ -254,8 +282,18 @@ func (s *ConsoleStore) enableEndpoint(ctx context.Context, c console.Change, id 
 				done = true
 				return nil, nil
 			}
-			if done, failed, err = enableStep(ctx, q, row); err != nil || !done {
+			if done, failed, err = enableStep(ctx, q, row); err != nil {
 				return nil, err
+			}
+			if !done {
+				if failed == 0 || recorded {
+					return nil, nil
+				}
+				// Old deliveries were given up. Say who did it even if the rest never happens.
+				recorded = true
+				e := endpointEntry("endpoint.enable", row, was)
+				e.details["finished"] = false
+				return e, nil
 			}
 			out.Disabled, out.FailingSince = "", time.Time{}
 			return endpointEntry("endpoint.enable", row, was), nil
