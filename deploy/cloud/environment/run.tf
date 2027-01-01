@@ -71,7 +71,7 @@ resource "google_cloud_run_v2_job" "routes" {
   template {
     template {
       service_account = local.accounts.migrations
-      max_retries     = 1
+      max_retries     = 5
       timeout         = "300s"
       containers {
         image = local.images.gatewayctl
@@ -151,7 +151,7 @@ resource "google_cloud_run_v2_service" "gateway" {
       }
       startup_probe {
         period_seconds    = 3
-        failure_threshold = 20
+        failure_threshold = 40 # the program waits up to a minute for the network
         tcp_socket {
           port = 8080
         }
@@ -241,7 +241,7 @@ resource "google_cloud_run_v2_service" "console" {
       }
       startup_probe {
         period_seconds    = 3
-        failure_threshold = 20
+        failure_threshold = 40 # the program waits up to a minute for the network
         tcp_socket {
           port = 8080
         }

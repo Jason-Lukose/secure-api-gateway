@@ -31,7 +31,7 @@ func TestS29_RequestCutOffByShutdownIsLogged(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, func() {}, &http.Server{Handler: h, ReadHeaderTimeout: time.Second}, ln, 50*time.Millisecond, log)
+		done <- serve(ctx, func() {}, &http.Server{Handler: h, ReadHeaderTimeout: time.Second}, ln, 50*time.Millisecond, cutoffGrace, log)
 	}()
 	go func() {
 		if res, err := http.Get("http://" + ln.Addr().String() + "/slow"); err == nil {

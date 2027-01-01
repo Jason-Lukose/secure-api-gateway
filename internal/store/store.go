@@ -77,7 +77,7 @@ func openPool(ctx context.Context, rawURL string, maxConns int32) (*pgxpool.Pool
 	if err != nil {
 		return nil, fmt.Errorf("store: create pool: %w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	if err := untilReachable(ctx, startWait, pool.Ping); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("store: connect: %w", err)
 	}

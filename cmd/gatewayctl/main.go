@@ -45,7 +45,7 @@ Needs ADMIN_DATABASE_URL, or OWNER_DATABASE_URL for migrate.
 `
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // the first minute may go to waiting for Postgres
 	defer cancel()
 	err := secretsfile.Load()
 	if err == nil {
