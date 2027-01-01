@@ -4,7 +4,12 @@ Date: 2026-12-30. Status: accepted.
 
 **Context.** A short outage at a partner should not lose events. A dead endpoint should not cost us work for ever, or slow down other partners.
 
-**Decision.**
+**Options.** _Written down on 2027-01-01, after the decision._
+- When to retry: (a) at equal intervals, which either gives up too soon or keeps hitting a server that is down; (b) with growing waits for about 15 hours; (c) the same for several days, which survives a weekend but keeps more undelivered events waiting.
+- When to turn an endpoint off: (a) never; (b) after a number of failures, which a busy endpoint reaches within minutes; (c) after a number of failures and a length of time together.
+- How to share the workers: (a) first come, first served, so one dead endpoint can hold up everyone; (b) limits for each endpoint, tenant, and worker.
+
+**Decision.** Retry (b), turn off (c), share (b).
 - Eight tries over about 15 hours, with growing waits and up to 20% random spread, so that many deliveries do not come back at the same moment.
 - Any 2xx answer is success. Redirects are failures: following one could lead into our own network, and would send a signed event somewhere the partner never registered.
 - `410 Gone` turns the endpoint off at once. So do 20 failures in a row over at least 24 hours. Both numbers must be met, so neither a busy hour nor a quiet week is enough alone.
