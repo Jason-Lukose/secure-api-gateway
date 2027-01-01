@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: cloud-up cloud-down console console-build console-test console-e2e cloud-check partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: lab lab-practice lab-reveal cloud-up cloud-down console console-build console-test console-e2e cloud-check partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -56,6 +56,15 @@ cloud-up: ## Create the cloud demo (PROJECT=your-project-id; read docs/CLOUD.md 
 
 cloud-down: ## Destroy the cloud demo and list what is left (PROJECT=your-project-id)
 	PROJECT_ID="$(PROJECT)" ./deploy/cloud/down.sh
+
+lab: ## Networking lab: captures and five faults (needs Docker)
+	./lab/lab.sh run
+
+lab-practice: ## Break one of five things at random, for you to find
+	./lab/lab.sh practice
+
+lab-reveal: ## Say what lab-practice broke, and remove the lab
+	./lab/lab.sh reveal
 
 attack: ## Attack the running local stack from outside (needs make up)
 	ATTACK_FLAGS=-v ./scripts/local.sh attack

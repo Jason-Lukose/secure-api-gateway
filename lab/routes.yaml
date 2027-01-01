@@ -1,0 +1,10 @@
+# The gateway of the networking lab.
+listen: 127.0.0.1:8080
+routes:
+  - id: orders
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /orders
+    policy: public
+    backend: https://backend.lab.test:9444
+    timeouts: {connect: 2s, first_byte: 1s}
