@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: lab lab-practice lab-reveal cloud-up cloud-down console console-build console-test console-e2e cloud-check partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: lab lab-practice lab-reveal cloud-up cloud-down cloud-smoke console console-build console-test console-e2e cloud-check partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -50,9 +50,13 @@ cloud-check: ## Check the Terraform files offline; needs no account
 	for d in bootstrap environment; do (cd deploy/cloud/$$d && "$(TERRAFORM)" init -backend=false -input=false >/dev/null && "$(TERRAFORM)" validate && "$(TERRAFORM)" test) || exit 1; done
 	echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["create"]}}]}' | ./deploy/cloud/check-plan.sh
 	! echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["delete","create"]}}]}' | ./deploy/cloud/check-plan.sh 2>/dev/null
+	./deploy/cloud/scripts_test.sh
 
 cloud-up: ## Create the cloud demo (PROJECT=your-project-id; read docs/CLOUD.md first)
 	PROJECT_ID="$(PROJECT)" ./deploy/cloud/up.sh
+
+cloud-smoke: ## Check the running cloud demo (PROJECT=your-project-id)
+	PROJECT_ID="$(PROJECT)" ./deploy/cloud/smoke.sh
 
 cloud-down: ## Destroy the cloud demo and list what is left (PROJECT=your-project-id)
 	PROJECT_ID="$(PROJECT)" ./deploy/cloud/down.sh

@@ -24,7 +24,9 @@ This will, in Google Cloud project $PROJECT_ID, region $REGION:
 Terraform shows each change and asks again before it makes it.
 PLAN
 confirm
-short_login
+owner_login
+TF_VAR_laptop_user=$(gcloud config get-value account 2>/dev/null)
+export TF_VAR_laptop_user
 TF_VAR_project_number=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
 export TF_VAR_project_number TF_VAR_project_id=$PROJECT_ID TF_VAR_region=$REGION
 
@@ -46,8 +48,10 @@ if [ ! -f $remote ]; then
   rm -f terraform.tfstate terraform.tfstate.backup
 fi
 
+# From here on with the limited account.
 # 2.
-gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
+limited_login 30
+printf '%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
 REGISTRY=$REGION-docker.pkg.dev/$PROJECT_ID/gateway IMAGE_TAG=$tag PUSH=true "$repo/deploy/cloud/images.sh"
 docker logout "$REGION-docker.pkg.dev" >/dev/null
 
@@ -60,13 +64,14 @@ if [ -z "${TF_VAR_oidc_client_secret:-}" ]; then
   echo
 fi
 export TF_VAR_oidc_client_id TF_VAR_oidc_client_secret TF_VAR_image_tag=$tag
-short_login # the first one may have ended during the build
+limited_login 3 # the first one may have ended during the build
 cd "$repo/deploy/cloud/environment"
 "$terraform" init -input=false -reconfigure -backend-config="bucket=$PROJECT_ID-tfstate-environment"
 "$terraform" apply || die "apply failed. If the database job could not connect, run this script again."
 "$terraform" output
 
 invite=(gcloud run jobs execute gw-migrate --project "$PROJECT_ID" --region "$REGION" --wait
+  "--impersonate-service-account=$DEPLOY_ACCOUNT"
   "--args=user-invite,-tenant,acme,-role,admin,-issuer,https://accounts.google.com,-email,${ADMIN_EMAIL:-YOUR_EMAIL}")
 if [ -n "${ADMIN_EMAIL:-}" ]; then
   "${invite[@]}"
@@ -74,4 +79,5 @@ else
   echo "Invite yourself to the console:"
   echo "  ${invite[*]}"
 fi
+echo "Check it: make cloud-smoke PROJECT=$PROJECT_ID"
 echo "When the demo is over: PROJECT_ID=$PROJECT_ID deploy/cloud/down.sh"

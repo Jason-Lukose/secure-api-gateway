@@ -15,8 +15,8 @@ the network. The data cannot be brought back. Terraform lists everything and
 asks again. The bootstrap resources and the images stay.
 PLAN
 confirm
-short_login
 TF_VAR_project_number=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+limited_login 3
 export TF_VAR_project_number TF_VAR_project_id=$PROJECT_ID TF_VAR_region=$REGION
 # Destroy needs these set, but uses none of them.
 export TF_VAR_image_tag=none TF_VAR_oidc_client_id=none TF_VAR_oidc_client_secret=none

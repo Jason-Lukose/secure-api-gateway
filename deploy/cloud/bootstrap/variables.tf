@@ -45,6 +45,15 @@ variable "region" {
   }
 }
 
+variable "laptop_user" {
+  description = "Google account of the person who runs make cloud-up. up.sh fills it in."
+  type        = string
+  validation {
+    condition     = can(regex("^[^@: ]+@[^@: ]+$", var.laptop_user))
+    error_message = "Must be a mail address."
+  }
+}
+
 # Numbers, not names: a name can be registered by someone else after a rename.
 variable "github_repository_id" {
   description = "gh api repos/OWNER/REPO --jq .id"

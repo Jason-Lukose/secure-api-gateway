@@ -32,7 +32,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 
 resource "google_service_account" "deploy" {
   account_id   = "gw-deploy"
-  display_name = "GitHub deploy workflow"
+  display_name = "Deploy, from GitHub or a laptop"
   depends_on   = [google_project_service.needed]
 }
 
@@ -40,6 +40,14 @@ resource "google_service_account_iam_member" "github" {
   service_account_id = google_service_account.deploy.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_id/${var.github_repository_id}"
+}
+
+# The laptop borrows the same rights for an hour at a time, so that only this
+# folder needs the owner (S-38). No key file here either.
+resource "google_service_account_iam_member" "laptop" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "user:${var.laptop_user}"
 }
 
 # What the environment folder needs, and nothing that hands out access: no role

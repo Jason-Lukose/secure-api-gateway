@@ -28,9 +28,27 @@ confirm() {
   [ "$answer" = "$PROJECT_ID" ] || die "stopped; nothing was changed"
 }
 
-# A token that ends after an hour. No key file is made or used.
-short_login() {
+# Both logins are tokens that end after an hour. No key file is made or used.
+
+# The owner may do anything, so this is for the bootstrap only.
+owner_login() {
   GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token) || die "run: gcloud auth login"
+  export GOOGLE_OAUTH_ACCESS_TOKEN
+}
+
+# The rights of the deploy account, which are the ones GitHub gets. Used for
+# everything after the bootstrap (S-38). New rights can take minutes to work.
+#   limited_login TRIES
+limited_login() {
+  local tries=$1
+  unset GOOGLE_OAUTH_ACCESS_TOKEN # never fall back to the owner
+  DEPLOY_ACCOUNT=gw-deploy@$PROJECT_ID.iam.gserviceaccount.com
+  until GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token --impersonate-service-account="$DEPLOY_ACCOUNT"); do
+    tries=$((tries - 1))
+    [ $tries -gt 0 ] || die "cannot use $DEPLOY_ACCOUNT; only the person who ran make cloud-up may"
+    echo "Waiting for the right to use $DEPLOY_ACCOUNT ..." >&2
+    sleep 10
+  done
   export GOOGLE_OAUTH_ACCESS_TOKEN
 }
 
