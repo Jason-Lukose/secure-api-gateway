@@ -1,0 +1,63 @@
+# Puts the current main branch on Google Cloud. Started by hand only. It does
+# nothing until the repository variables from the bootstrap are set
+# (docs/CLOUD.md). No key is stored: Google trusts GitHub's signed token for this
+# repository, main, this file, and the environment "demo" (T-82).
+name: Deploy
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: deploy
+  cancel-in-progress: false # a stopped apply can leave a locked state
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.GCP_WORKLOAD_PROVIDER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: demo
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Install Terraform
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/terraform.zip" https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip
+          echo "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510  $RUNNER_TEMP/terraform.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/terraform.zip" terraform -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - id: auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: Build, scan, and push the images
+        env:
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          printf '%s' "$TOKEN" | docker login -u oauth2accesstoken --password-stdin "https://$REGION-docker.pkg.dev"
+          REGISTRY="$REGION-docker.pkg.dev/$PROJECT_ID/gateway" IMAGE_TAG="${GITHUB_SHA::12}" PUSH=true deploy/cloud/images.sh
+          docker logout "$REGION-docker.pkg.dev"
+      - name: Apply the environment
+        working-directory: deploy/cloud/environment
+        env:
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
+          TF_VAR_region: ${{ vars.GCP_REGION }}
+          TF_VAR_secrets_version: ${{ vars.GCP_SECRETS_VERSION || 1 }}
+          TF_VAR_oidc_client_id: ${{ secrets.OIDC_CLIENT_ID }}
+          TF_VAR_oidc_client_secret: ${{ secrets.OIDC_CLIENT_SECRET }}
+        run: |
+          export TF_VAR_image_tag="${GITHUB_SHA::12}"
+          terraform init -input=false -backend-config="bucket=$PROJECT_ID-tfstate-environment"
+          terraform plan -input=false -out="$RUNNER_TEMP/plan"
+          terraform show -json "$RUNNER_TEMP/plan" | ../check-plan.sh
+          terraform apply -input=false "$RUNNER_TEMP/plan"

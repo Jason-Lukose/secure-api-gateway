@@ -61,7 +61,7 @@ func TestS13_WebhookAPIWorksAgainstPostgres(t *testing.T) {
 	if err := store.Migrate(ctx, testenv.Postgres(t, "owner")); err != nil {
 		t.Fatal(err)
 	}
-	admin, err := store.OpenAdmin(ctx, testenv.Postgres(t, "admin"))
+	admin, err := store.OpenAdmin(ctx, testenv.Postgres(t, "admin"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}

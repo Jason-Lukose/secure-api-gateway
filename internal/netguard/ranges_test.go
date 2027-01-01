@@ -46,7 +46,7 @@ func TestS20_BlockedRanges(t *testing.T) {
 
 	g := New(nil)
 	check := func(name, s string, want bool) {
-		if s != "" && g.permitted(netip.MustParseAddr(s)) != want {
+		if s != "" && g.permitted(netip.MustParseAddr(s), 443) != want {
 			t.Errorf("%s: permitted(%s) = %v, want %v", name, s, !want, want)
 		}
 	}
@@ -69,15 +69,15 @@ func TestS20_EmbeddedAndZonedForms(t *testing.T) {
 		"fe80::1%en0", "2606:4700::1111%en0",   // zones, even on a public address
 		"fd00:ec2::254",
 	} {
-		if g.permitted(netip.MustParseAddr(s)) {
+		if g.permitted(netip.MustParseAddr(s), 443) {
 			t.Errorf("%s is permitted", s)
 		}
 	}
-	if g.permitted(netip.Addr{}) {
+	if g.permitted(netip.Addr{}, 443) {
 		t.Error("the zero address is permitted")
 	}
 	for _, s := range []string{"1.1.1.1", "::ffff:8.8.8.8", "2606:4700::1111"} {
-		if !g.permitted(netip.MustParseAddr(s)) {
+		if !g.permitted(netip.MustParseAddr(s), 443) {
 			t.Errorf("public address %s is blocked", s)
 		}
 	}

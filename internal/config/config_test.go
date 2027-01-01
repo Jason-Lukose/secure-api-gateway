@@ -117,7 +117,7 @@ routes:
 	if snap.Listen != "[::1]:0" {
 		t.Errorf("Listen = %q", snap.Listen)
 	}
-	wantLimits := Limits{time.Second, 2 * time.Second, 3 * time.Second, 4096, 7, 10000}
+	wantLimits := Limits{time.Second, 2 * time.Second, 3 * time.Second, 4096, 7, 10000, 256}
 	if snap.Limits != wantLimits {
 		t.Errorf("Limits = %+v, want %+v", snap.Limits, wantLimits)
 	}
@@ -152,7 +152,7 @@ func TestConfig_DefaultLimits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := Limits{5 * time.Second, 60 * time.Second, 10 * time.Second, 16384, 100, 10000}
+			want := Limits{5 * time.Second, 60 * time.Second, 10 * time.Second, 16384, 100, 10000, 256}
 			if snap.Limits != want {
 				t.Errorf("Limits = %+v, want %+v", snap.Limits, want)
 			}
@@ -253,8 +253,8 @@ func TestConfig_RejectedNumbersAndDurations(t *testing.T) {
 		{"    max_body_bytes: %s", `route "acme-orders": max_body_bytes:`, []string{"0", "-1", "0.5", `""`, "9223372036854775808"}},
 		{"    timeouts: {connect: %s}", `route "acme-orders": timeouts.connect:`, []string{"0s", "-1s"}},
 		{"    timeouts: {first_byte: %s}", `route "acme-orders": timeouts.first_byte:`, []string{"0"}},
-		{"    timeouts: {response_idle: %s}", `route "acme-orders": timeouts.response_idle:`, []string{"0s"}},
-		{"    timeouts: {total: %s}", `route "acme-orders": timeouts.total:`, []string{"0s"}},
+		{"    timeouts: {response_idle: %s}", `route "acme-orders": timeouts.response_idle:`, []string{"0s", "5m1s"}},
+		{"    timeouts: {total: %s}", `route "acme-orders": timeouts.total:`, []string{"0s", "5m1s", "1000h"}},
 		// connect and first_byte must fit inside total, including defaults.
 		{"    timeouts: {connect: %s, total: 30s}", "timeouts.connect:", []string{"31s"}},
 		{"    timeouts: {first_byte: %s, total: 30s}", "timeouts.first_byte:", []string{"31s"}},
@@ -269,6 +269,9 @@ func TestConfig_RejectedNumbersAndDurations(t *testing.T) {
 }
 
 func TestConfig_Conflicts(t *testing.T) {
+	if _, err := Parse([]byte(second("acme-orders", "globex", "api.globex.test", "/orders"))); err != nil {
+		t.Errorf("T-84: two tenants may use the same route ID: %v", err)
+	}
 	tests := []struct{ name, data, want string }{
 		{"duplicate id", second("acme-orders", "acme", "api.acme.test", "/users"), "id: used by more than one"},
 		{"duplicate match", second("b", "acme", "api.acme.test", "/orders"), `already claimed by route "acme-orders"`},

@@ -1,0 +1,10 @@
+# Never commit state, plans, or real settings. Lock files are committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*_override.tf
+crash.log
+crash.*.log

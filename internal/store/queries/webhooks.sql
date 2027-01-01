@@ -6,7 +6,8 @@
 -- apart (LockPurge, ShareWithPurge).
 --
 -- The API's queries (gateway_app) filter by tenant and client. The worker's
--- (gateway_worker) serve every tenant.
+-- (gateway_worker) serve every tenant. The console finds a row's client first and
+-- then uses the API's queries.
 
 -- name: LockClient :exec
 -- Exclusive: creating endpoints (so that their count holds) and switching the

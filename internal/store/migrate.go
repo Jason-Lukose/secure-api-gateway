@@ -30,6 +30,9 @@ func Migrate(ctx context.Context, ownerURL string) error {
 	conn := stdlib.OpenDB(*cfg)
 	defer func() { _ = conn.Close() }()
 
+	if err := untilReachable(ctx, startWait, conn.PingContext); err != nil {
+		return fmt.Errorf("store: connect: %w", err)
+	}
 	if err := up(ctx, conn); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
 	}

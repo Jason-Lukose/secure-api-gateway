@@ -9,3 +9,5 @@ Date: 2026-12-29. Status: accepted.
 **Decision.** (a). The host selects a route, the route names the tenant, and the credential must then belong to that tenant. Postgres refuses to give one host to two tenants.
 
 **Downside accepted.** Every tenant needs its own host.
+
+**Added on 2026-12-30, after the review.** Route IDs are unique within a tenant, not across all of them. Everything that looks up a route uses the tenant and the ID together.

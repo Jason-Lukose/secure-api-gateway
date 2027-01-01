@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 TOOL := go tool -modfile=tools/go.mod
 
-.PHONY: partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
+.PHONY: cloud-up cloud-down console console-build console-test console-e2e cloud-check partner-demo sdk-typescript sdk-python quickstart stack attack access bench-limits up db-check check-threats acceptance fuzz bench run down smoke help setup build fmt lint test vuln secrets
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/' | expand -t 14
@@ -16,7 +16,7 @@ build: ## Build all programs into bin/
 run: ## Start the gateway with public routes only (Ctrl-C stops both)
 	./scripts/local.sh run
 
-up: ## Start local Postgres and Redis (needs Docker)
+up: ## Start local Postgres, Redis, and Dex (needs Docker)
 	docker compose up -d --wait
 	docker compose exec -T postgres psql -qU postgres -v ON_ERROR_STOP=1 <deploy/local/initdb.sql
 
@@ -31,6 +31,31 @@ db-check: ## Show the database versions and roles
 
 access: ## Start the gateway with sign-in and limits (needs make up)
 	./scripts/local.sh access
+
+console-build: ## Build the console pages (needs Node 22 or newer)
+	cd console && npm ci --no-audit --no-fund && npm run --silent build
+
+console-test: ## Test the console pages against a mock server
+	cd console && npm ci --no-audit --no-fund && npx playwright install chromium && npm test
+
+console: ## Start everything with the admin console (needs make up and make console-build)
+	./scripts/local.sh console
+
+console-e2e: ## Use the real console in a browser (needs make up and make console-build)
+	./scripts/local.sh console-e2e
+
+TERRAFORM ?= $(if $(wildcard bin/tools/terraform),$(CURDIR)/bin/tools/terraform,terraform)
+cloud-check: ## Check the Terraform files offline; needs no account
+	"$(TERRAFORM)" fmt -check -recursive deploy/cloud
+	for d in bootstrap environment; do (cd deploy/cloud/$$d && "$(TERRAFORM)" init -backend=false -input=false >/dev/null && "$(TERRAFORM)" validate && "$(TERRAFORM)" test) || exit 1; done
+	echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["create"]}}]}' | ./deploy/cloud/check-plan.sh
+	! echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["delete","create"]}}]}' | ./deploy/cloud/check-plan.sh 2>/dev/null
+
+cloud-up: ## Create the cloud demo (PROJECT=your-project-id; read docs/CLOUD.md first)
+	PROJECT_ID="$(PROJECT)" ./deploy/cloud/up.sh
+
+cloud-down: ## Destroy the cloud demo and list what is left (PROJECT=your-project-id)
+	PROJECT_ID="$(PROJECT)" ./deploy/cloud/down.sh
 
 attack: ## Attack the running local stack from outside (needs make up)
 	ATTACK_FLAGS=-v ./scripts/local.sh attack
@@ -89,4 +114,6 @@ stack: sdk-typescript ## Run the smoke checks, both guides, then the attack test
 
 acceptance: up ## Run every check except the benchmarks
 	$(MAKE) -j lint test vuln secrets stack sdk-typescript sdk-python TESTFLAGS=-count=1
+	$(MAKE) cloud-check console-test # the browser tests need the machine to themselves
+	$(MAKE) console-e2e
 	$(MAKE) fuzz

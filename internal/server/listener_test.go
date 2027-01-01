@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"testing"
@@ -55,7 +56,7 @@ func listen(t *testing.T, max int) (net.Listener, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ln := LimitListener(tcp, max)
+	ln := LimitListener(tcp, max, 0, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { _ = ln.Close() })
 	return ln, tcp.Addr().String()
 }
@@ -90,7 +91,7 @@ func TestS02_ConnectionCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ln := LimitListener(tcp, 1)
+		ln := LimitListener(tcp, 1, 0, slog.New(slog.DiscardHandler))
 		_ = tcp.Close() // the wrapper does not know, so it still takes a slot
 		for range 3 {
 			if a := wait(t, acceptAsync(ln)); !errors.Is(a.err, net.ErrClosed) {

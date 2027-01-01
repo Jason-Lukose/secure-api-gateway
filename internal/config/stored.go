@@ -23,7 +23,7 @@ func CheckTenant(t Tenant, routes []Route) ([]Route, error) {
 		file.Routes = append(file.Routes, fileRoute{
 			ID: r.ID, Tenant: r.Tenant, Host: r.Host, PathPrefix: r.PathPrefix, Policy: string(r.Policy), Scopes: r.Scopes,
 			RateLimit: fileRateLimit{PerMinute: number(int64(r.RateLimit.PerMinute)), Burst: number(int64(r.RateLimit.Burst))},
-			RedisDown: string(r.RedisDown), Backend: backend, MaxBodyBytes: number(r.MaxBodyBytes),
+			RedisDown: string(r.RedisDown), Backend: backend, HealthPath: r.HealthPath, MaxBodyBytes: number(r.MaxBodyBytes),
 			Timeouts: fileTimeouts{
 				Connect: text(r.Timeouts.Connect.String()), FirstByte: text(r.Timeouts.FirstByte.String()),
 				ResponseIdle: text(r.Timeouts.ResponseIdle.String()), Total: text(r.Timeouts.Total.String()),

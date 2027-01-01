@@ -1,0 +1,18 @@
+# Demo routes of the cloud environment: one public and one protected per tenant.
+listen: 127.0.0.1:8080 # not used when the routes come from the database
+routes:
+%{ for tenant, host in hosts ~}
+  - id: ${tenant}-orders
+    tenant: ${tenant}
+    host: ${host}
+    path_prefix: /orders
+    policy: public
+    backend: ${backend}
+  - id: ${tenant}-reports
+    tenant: ${tenant}
+    host: ${host}
+    path_prefix: /reports
+    policy: protected
+    scopes: [reports:read]
+    backend: ${backend}
+%{ endfor ~}

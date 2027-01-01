@@ -60,7 +60,7 @@ flowchart LR
 - **B2** The backend must be able to trust identity headers. The gateway must not trust the backend's replies or its address.
 - **B3** The tenant chooses this URL, so the fetch itself can be an attack on our network.
 - **B4** A bug in one query must not cross tenants.
-- **B5** Admin power. In Milestone 2 only an operator with database access has it. The console arrives in Milestone 4.
+- **B5** Admin power. The operator has it through `gatewayctl`, and a company's admins have it through the console, for their own company.
 
 ## Threats
 
@@ -89,14 +89,14 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | built |
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
-| T-19 | D | Too many open connections | Cap on total connections. One source can still use up the cap; a cap per address is not built | `TestS02_ConnectionCap` | built |
+| T-19 | D | Too many open connections | Cap on total connections, and a cap for each address. Behind Cloud Run, its own limits apply instead | `TestS02_ConnectionCap`, `TestS02_ConnectionCapPerAddress`, `TestS02_RunningGatewayCapsEachAddress`, `TestS02_ConsoleCapsEachAddress` | built |
 | T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis; refused callers are remembered locally, so their flood does not slow Redis for others | `TestS14_LimitHoldsAcrossInstances`, `TestS14_RefusedFloodDoesNotReachRedis` | built |
 | T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | built |
 | T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
 | T-23 | I | Keys or tokens in logs or traces | Log a fixed list of fields; record only the client ID and key prefix | `TestS29_SecretsNeverLoggedOrTraced` | built |
 | T-24 | I | Credentials read in transit | TLS in front of the gateway (Cloud Run). Until then, loopback or a private container network only | Manual check in M4 | later: M4 |
 | T-25 | S | A stolen, still-valid token is used by someone else | Short lifetimes are the issuer's job. Binding tokens to a client (DPoP, mTLS) is not planned | none | accepted: bearer tokens work this way; limits and logs reduce the harm |
-| T-49 | D | Behind a load balancer every caller has the same address, so limits by address punish everyone | Read the caller's address from the load balancer, and only from it | Deployment test in M4 | later: M4. Until then the gateway has no proxy in front of it |
+| T-49 | D | Behind a load balancer every caller has the same address, so limits by address punish everyone | Behind Cloud Run, use the last address in `X-Forwarded-For`, which Cloud Run adds itself. Everywhere else, ignore the header | `TestS04_AddressBehindCloudRun`, `TestS04_ForwardedAddressIgnoredByDefault` | built |
 
 ### B2: gateway to backend
 
@@ -105,7 +105,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-26 | I | A tenant's backend URL points at our internal network or cloud metadata | Check the resolved IP when connecting, not when saving | `TestS20_BackendCannotReachPrivateAddresses` | built |
 | T-27 | I | DNS answers with a public address first and a private one later | Connect to the exact address that was checked | `TestS20_DNSRebindingBlocked` | built |
 | T-28 | I | Backend receives the caller's credentials and reuses them elsewhere | Remove the key or token; send `X-Gateway-*` identity instead. Public routes drop API keys but pass `Authorization` | `TestS04_CredentialsAreNotForwarded` | built |
-| T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | Mutual TLS test in M4 | later: M4. The README must warn tenants until then |
+| T-29 | S | Someone calls the backend directly with fake `X-Gateway-*` headers | The backend must accept only the gateway: mutual TLS (S-07) | `TestS07_BackendAcceptsOnlyTheGateway` | built |
 | T-30 | D | Failing backend receives a flood of retries | One retry, within a budget | `TestS05_BudgetLimitsExtraLoadOnFailingBackend`, `TestS05_TransportNeverReplays` | built |
 | T-31 | T | Backend overwrites the request ID or asks for a protocol switch | Remove it; refuse | `TestS04_BackendCannotReplaceRequestID`, `TestProxy_UnrequestedUpgradeClosesConnection` | built |
 | T-32 | I | Broken backend sends extra bytes that reach another caller | One connection pool per route, so it cannot cross tenants | none | accepted: ADR 7 |
@@ -136,8 +136,8 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 
 | ID | Type | Threat | Defence | Test | Status |
 |---|---|---|---|---|---|
-| T-45 | R | An admin change cannot be traced to anyone | Audit log, never holding full keys (S-28) | Audit test in M4 | later: M4. Until then `gatewayctl` writes a structured log line |
-| T-46 | E | A stolen console session or cross-site request | OpenID Connect, secure cookies, CSRF protection | Console tests in M4 | later: M4 |
+| T-45 | R | An admin change cannot be traced to anyone | Every change writes an audit entry in the same transaction; no role may change or delete entries; no entry holds a key or secret | `TestS28_ChangeAndEntryAreOneTransaction`, `TestS28_EntriesCannotBeChanged`, `TestS28_NoKeyInTheAuditLog` | built |
+| T-46 | E | A request made by another site while an admin is signed in | Changes need the console's own origin; the cookie is `SameSite` | `TestS12_CrossSiteRequestRefused` | built |
 | T-47 | I | New API key ends up in shell history or logs | Print it once to the terminal; never accept a key as an argument | `TestS10_KeyIsShownOnce` | built |
 | T-48 | T | A vulnerable dependency or altered CI action | `govulncheck`, `gitleaks`, and actions pinned by commit | `make vuln`, `make secrets` | built |
 
@@ -166,6 +166,33 @@ Two new boundaries. **B6:** a partner chooses a URL that we call from inside our
 | T-67 | D | A signed-in client holds connections open by sending a body one byte at a time | A whole upload to the webhook API may take 30 seconds | `TestS02_PlatformAPIUploadHasATotalLimit` | built |
 | T-65 | I | An SDK leaks the API key by following a redirect to another host, or prints it in an error | SDKs never follow redirects and never put the key in messages | SDK tests | later: tested in the SDK suites, which this check does not read; see S-22 in ACCEPTANCE |
 
+### Console and cloud
+
+Two new boundaries. **B8:** an admin's browser talks to the console. **B9:** Google Cloud runs our programs and holds our secrets.
+
+| ID | Type | Threat | Defence | Test | Status |
+|---|---|---|---|---|---|
+| T-68 | S | Someone signs in as an admin with a forged, replayed, or foreign ID token | Authorization code flow with PKCE, state, and nonce; `go-oidc` checks signature, issuer, audience, and expiry; the email address must be verified | `TestS12_BadSignInRefused` | built |
+| T-69 | S | Someone gets a former employee's email address and signs in with a new account | The first sign-in stores the provider's user ID; another one is refused | `TestS12_SubjectIsFixedAtFirstSignIn` | built |
+| T-70 | E | Anyone with a Google account signs in | Only invited people; there is no self-registration | `TestS12_OnlyInvitedPeople` | built |
+| T-71 | E | A viewer changes something | The API refuses every method but GET for viewers, and the database checks the role again | `TestS12_ViewerCannotChangeAnything`, `TestS12_StoreRefusesViewers` | built |
+| T-72 | E | An admin of one company sees or changes another company's data | The tenant comes from the session only; queries filter by it; row security as a second layer | `TestS13_ConsoleIsScopedToTheTenant` | built |
+| T-73 | I | A stolen session works for ever, or a stolen database opens sessions | 30 idle minutes, 8 hours at most, sign-out ends it at once; only the hash is stored | `TestS12_SessionEnds`, `TestS12_OnlySessionHashIsStored` | built |
+| T-74 | T | Text from a partner, such as a URL, runs as script in the admin's browser | React escapes text; a strict content security policy; no page may be framed | `TestS12_PagesHaveAStrictPolicy` | built |
+| T-75 | E | An admin claims a host that belongs to another company, before that company uses it | Only the operator assigns hosts | `TestS13_ConsoleCannotTakeAHost` | built |
+| T-76 | E | An admin points a route at our own database or Redis, on the one private machine that backends may use | The private address list names the port too | `TestS20_AllowedAddressNeedsItsPort` | built |
+| T-77 | E | A company's route uses another company's client certificate to reach its backend | Certificates belong to one tenant and one backend | `TestS07_CertificateBelongsToOneTenant` | built |
+| T-78 | D | A failing backend ties up the gateway | Circuit breaker for each backend | `TestS06_BreakerOpensAndRecovers` | built |
+| T-79 | E | A partner turns an endpoint on again that the company turned off | Only the company can undo it. The partner could still register a new endpoint; turning off the client stops that too | `TestS21_PartnerCannotUndoTheCompany` | built |
+| T-80 | D | Counting traffic slows requests, or invented routes fill the table | Counts stay in memory and are saved in the background; only configured routes are counted; deleted after 30 days | `TestS30_CountsAreBounded`, `TestS30_UnknownRoutesAreDropped`, `TestS30_OldCountsArePurged` | built |
+| T-81 | I | A cloud secret ends up in Terraform state, an image, or a log | Write-only arguments; each program may read only its own secret | Check of the plan and state in 4B | later: 4B |
+| T-82 | E | Someone else's GitHub workflow deploys to our project | The trust names this repository and `main` only; no key files | Refused deploy in 4B | later: 4B |
+| T-83 | I | Postgres or Redis is reachable from the internet | The VM has no public address, and the firewall allows only our subnet | Port scan in 4B | later: 4B |
+| T-84 | D, I | A company takes the ID that another company's route needs, or learns which IDs others use | A route ID is unique within its tenant only | `TestT84_RouteIDsBelongToTheTenant`, `TestT84_SameRouteIDInTwoTenants` | built |
+| T-85 | D | A company points a route at the gateway itself, so that one request goes round until no connection is left | Every forwarded request is marked, and a marked request is refused; no timeout may be longer than 5 minutes | `TestT85_LoopStopsAtOnce`, `TestConfig_RejectedNumbersAndDurations` | built |
+| T-86 | D | A company makes so many routes or health checks that reloads slow down for everyone, or that the checks attack someone | In the console, at most 200 routes and 10 different health checks for each tenant | `TestT86_TenantLimits` | built |
+| T-87 | D | One visitor keeps every sign-in slot of the console busy | A limit for each address on finishing a sign-in | `TestT87_SignInsAreLimitedByAddress` | built |
+
 
 ## Out of scope
 
@@ -175,4 +202,4 @@ Internet-scale denial of service, a web application firewall, a hostile operator
 
 1. **Stolen bearer tokens and keys work until they expire or are revoked (T-25).** A revoked key can work for up to 10 more seconds.
 2. **A broken backend can affect other callers of its own route (T-32).**
-3. **Backends must be protected from direct calls by their owner until mutual TLS exists (T-29).**
+3. **A backend without mutual TLS must be protected from direct calls by its owner (T-29).**

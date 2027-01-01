@@ -22,6 +22,7 @@ const (
 	CodeUpgrade        = "upgrade_not_supported"
 	CodeBackendDown    = "backend_unavailable"
 	CodeBackendTimeout = "backend_timeout"
+	CodeLoop           = "loop_detected"
 	CodeInternal       = "internal_error"
 	CodeMethod         = "method_not_allowed"
 	CodeNoCredential   = "missing_credential"
@@ -40,6 +41,14 @@ const (
 	CodeDeliveryPending   = "delivery_pending"
 	CodeEndpointDisabled  = "endpoint_disabled"
 	CodeIdempotencyReused = "idempotency_key_reused"
+
+	// The admin API of the console.
+	CodeNotSignedIn       = "not_signed_in"
+	CodeAlreadyExists     = "already_exists"
+	CodeHostNotAssigned   = "host_not_assigned"
+	CodeClientDisabled    = "client_disabled"
+	CodeConflict          = "conflict"
+	CodeConsoleStoreError = "unavailable"
 )
 
 type body struct {

@@ -1,0 +1,19 @@
+# Only what the images need goes to Docker. A new file or folder stays out until
+# it is listed here, so local settings, logs, and private notes cannot leak in.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!console
+!deploy/docker
+**/node_modules
+**/.next
+**/out
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*_test.go
+**/test-results
+**/playwright-report

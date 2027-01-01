@@ -11,3 +11,5 @@ Date: 2026-12-29. Status: accepted.
 Cancelling a request does not unblock a write to a client that has stopped reading, so the proxy also sets a write deadline. A test proves the handler returns.
 
 **Downside accepted.** More settings to understand. A stream longer than its route's `total` is cut off, so long streams need a larger value.
+
+**Added on 2026-12-30, after the review.** No route timeout may be longer than 5 minutes. Company admins now choose them in the console, and every waiting request holds a connection that all companies share. A download that needs longer must be split.

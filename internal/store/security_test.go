@@ -186,14 +186,14 @@ func TestS13_HostBelongsToOneTenant(t *testing.T) {
 	e.apply(snapshot([]config.Route{route(t, a, host, "/a")}, config.Tenant{ID: a}))
 
 	err := e.admin.Apply(e.ctx, snapshot([]config.Route{route(t, b, host, "/b")}, config.Tenant{ID: b}))
-	wantCode(t, err, exclusionViolation, "second tenant claims the host")
+	wantCode(t, err, uniqueViolation, "second tenant claims the host")
 	if _, _, ok := e.loaded(b); ok {
 		t.Error("the refused Apply left its tenant behind")
 	}
 	err = e.admin.Apply(e.ctx, snapshot(
 		[]config.Route{route(t, a, host, "/a"), route(t, b, host, "/b")},
 		config.Tenant{ID: a}, config.Tenant{ID: b}))
-	wantCode(t, err, exclusionViolation, "two tenants in one Apply")
+	wantCode(t, err, uniqueViolation, "two tenants in one Apply")
 
 	// The database refuses it without help from the code.
 	e.apply(snapshot(nil, config.Tenant{ID: b}))
@@ -254,21 +254,21 @@ func TestS10_OnlyHashIsStored(t *testing.T) {
 	}
 }
 
-// Every privilege the two roles hold, so that a new grant fails this test.
+// Every privilege the roles hold, so that a new grant fails this test.
 func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 	newEnv(t)
 	c := raw(t, "owner")
 	got := column(t, c, `
 		SELECT r || ' ' || t.relname || ' ' || p
 		FROM pg_class t,
-		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker']) r,
+		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker','gateway_console']) r,
 		     unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) p
 		WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r','v','m','p')
 		  AND has_table_privilege(r, t.oid, p)
 		UNION ALL
 		SELECT r || ' ' || t.relname || '.' || a.attname || ' ' || p
 		FROM pg_class t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped,
-		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker']) r,
+		     unnest(ARRAY['gateway_app','gateway_admin','gateway_worker','gateway_console']) r,
 		     unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) p
 		WHERE t.relnamespace = 'public'::regnamespace AND t.relkind = 'r'
 		  AND has_column_privilege(r, t.oid, a.attnum, p) AND NOT has_table_privilege(r, t.oid, p)
@@ -332,6 +332,108 @@ func TestS13_RolesHaveOnlyTheseGrants(t *testing.T) {
 		"gateway_worker webhook_attempts.duration_ms UPDATE",
 		"gateway_worker webhook_attempts.status_code UPDATE",
 		"gateway_worker webhook_attempts.error UPDATE",
+		// The audit log: add entries, and choose neither their number nor their time.
+		"gateway_admin audit_log.tenant_id INSERT",
+		"gateway_admin audit_log.actor INSERT",
+		"gateway_admin audit_log.action INSERT",
+		"gateway_admin audit_log.target INSERT",
+		"gateway_admin audit_log.details INSERT",
+		"gateway_admin audit_log.request_id INSERT",
+		"gateway_console audit_log SELECT",
+		"gateway_console audit_log.tenant_id INSERT",
+		"gateway_console audit_log.actor INSERT",
+		"gateway_console audit_log.action INSERT",
+		"gateway_console audit_log.target INSERT",
+		"gateway_console audit_log.details INSERT",
+		"gateway_console audit_log.request_id INSERT",
+		// The operator assigns hosts and invites people.
+		"gateway_admin tenant_hosts SELECT",
+		"gateway_admin tenant_hosts INSERT",
+		"gateway_admin tenant_hosts DELETE",
+		"gateway_admin console_users DELETE",
+		"gateway_admin console_users.role UPDATE",
+		"gateway_admin console_users.tenant_id SELECT",
+		"gateway_admin console_users.id SELECT",
+		"gateway_admin console_users.issuer SELECT",
+		"gateway_admin console_users.email SELECT",
+		"gateway_admin console_users.role SELECT",
+		"gateway_admin console_users.tenant_id INSERT",
+		"gateway_admin console_users.id INSERT",
+		"gateway_admin console_users.issuer INSERT",
+		"gateway_admin console_users.email INSERT",
+		"gateway_admin console_users.role INSERT",
+		// Traffic counts: the gateway adds, the worker deletes old ones.
+		"gateway_app traffic_minutes SELECT",
+		"gateway_app traffic_minutes INSERT",
+		"gateway_app traffic_minutes.requests UPDATE",
+		"gateway_app traffic_minutes.errors UPDATE",
+		"gateway_app traffic_minutes.refused UPDATE",
+		"gateway_app traffic_minutes.limited UPDATE",
+		"gateway_app traffic_minutes.latency UPDATE",
+		"gateway_worker traffic_minutes DELETE",
+		"gateway_worker traffic_minutes.minute SELECT",
+		// The console. No hash of a key, no webhook secret, no event body.
+		"gateway_console tenant_hosts SELECT",
+		"gateway_console traffic_minutes SELECT",
+		"gateway_console console_users SELECT",
+		"gateway_console console_users.subject UPDATE",
+		"gateway_console console_sessions SELECT",
+		"gateway_console console_sessions DELETE",
+		"gateway_console console_sessions.last_seen_at UPDATE",
+		"gateway_console console_sessions.hash INSERT",
+		"gateway_console console_sessions.tenant_id INSERT",
+		"gateway_console console_sessions.user_id INSERT",
+		"gateway_console routes SELECT",
+		"gateway_console routes INSERT",
+		"gateway_console routes DELETE",
+		"gateway_console routes.host UPDATE",
+		"gateway_console routes.path_prefix UPDATE",
+		"gateway_console routes.policy UPDATE",
+		"gateway_console routes.scopes UPDATE",
+		"gateway_console routes.rate_per_minute UPDATE",
+		"gateway_console routes.rate_burst UPDATE",
+		"gateway_console routes.redis_down UPDATE",
+		"gateway_console routes.backend UPDATE",
+		"gateway_console routes.health_path UPDATE",
+		"gateway_console routes.max_body_bytes UPDATE",
+		"gateway_console routes.connect_timeout_ns UPDATE",
+		"gateway_console routes.first_byte_timeout_ns UPDATE",
+		"gateway_console routes.response_idle_timeout_ns UPDATE",
+		"gateway_console routes.total_timeout_ns UPDATE",
+		"gateway_console clients SELECT",
+		"gateway_console clients.disabled_at UPDATE",
+		"gateway_console clients.tenant_id INSERT",
+		"gateway_console clients.id INSERT",
+		"gateway_console api_keys.tenant_id SELECT",
+		"gateway_console api_keys.id SELECT",
+		"gateway_console api_keys.client_id SELECT",
+		"gateway_console api_keys.scopes SELECT",
+		"gateway_console api_keys.expires_at SELECT",
+		"gateway_console api_keys.revoked_at SELECT",
+		"gateway_console api_keys.created_at SELECT",
+		"gateway_console api_keys.tenant_id INSERT",
+		"gateway_console api_keys.id INSERT",
+		"gateway_console api_keys.client_id INSERT",
+		"gateway_console api_keys.hash INSERT",
+		"gateway_console api_keys.scopes INSERT",
+		"gateway_console api_keys.expires_at INSERT",
+		"gateway_console api_keys.created_at INSERT",
+		"gateway_console api_keys.revoked_at UPDATE",
+		"gateway_console webhook_endpoints SELECT",
+		"gateway_console webhook_endpoints DELETE",
+		"gateway_console webhook_endpoints.disabled_reason UPDATE",
+		"gateway_console webhook_endpoints.failures UPDATE",
+		"gateway_console webhook_endpoints.failing_since UPDATE",
+		"gateway_console webhook_events.tenant_id SELECT",
+		"gateway_console webhook_events.id SELECT",
+		"gateway_console webhook_events.client_id SELECT",
+		"gateway_console webhook_events.type SELECT",
+		"gateway_console webhook_deliveries SELECT",
+		"gateway_console webhook_deliveries.state UPDATE",
+		"gateway_console webhook_deliveries.round_start UPDATE",
+		"gateway_console webhook_deliveries.next_attempt_at UPDATE",
+		"gateway_console webhook_deliveries.lease_until UPDATE",
+		"gateway_console webhook_attempts SELECT",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -385,8 +487,12 @@ func TestS13_RolesCannotWeakenRowSecurity(t *testing.T) {
 		"DROP POLICY worker_all ON webhook_endpoints",
 		"CREATE POLICY everything ON webhook_endpoints USING (true)",
 		"TRUNCATE webhook_events",
+		"DROP POLICY one_tenant_console ON routes",
+		"CREATE POLICY everything ON console_users USING (true)",
+		"ALTER TABLE audit_log DISABLE ROW LEVEL SECURITY",
+		"TRUNCATE audit_log",
 	}
-	for _, role := range []string{"app", "admin", "worker"} {
+	for _, role := range []string{"app", "admin", "worker", "console"} {
 		t.Run(role, func(t *testing.T) {
 			for _, q := range statements {
 				// A new connection each time, so no statement affects the next.
@@ -441,9 +547,10 @@ func TestStore_RefusesIncompleteURL(t *testing.T) {
 	t.Setenv("PGPORT", "1")
 	for _, u := range []string{"", "postgres://", "postgres:///gateway", "postgres://user@/gateway", "postgres://user@host", "host=x user=y"} {
 		_, appErr := Open(t.Context(), u)
-		_, adminErr := OpenAdmin(t.Context(), u)
+		_, adminErr := OpenAdmin(t.Context(), u, "tester")
 		_, workerErr := OpenWorker(t.Context(), u)
-		for _, err := range []error{appErr, adminErr, workerErr, Migrate(t.Context(), u)} {
+		_, consoleErr := OpenConsole(t.Context(), u)
+		for _, err := range []error{appErr, adminErr, workerErr, consoleErr, Migrate(t.Context(), u)} {
 			if !errors.Is(err, errBadURL) {
 				t.Errorf("%q: %v", u, err)
 			}

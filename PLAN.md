@@ -137,7 +137,7 @@ Changes from the plan: `pgx` is 5.12.0, because `goose` needs it. `jwkset` is us
 
 ## Milestone 3: Webhooks and SDKs
 
-Status: started on 2026-12-30 on branch `webhooks`. Jason asked to keep moving through the milestones and to hold all quizzes until the end of the project.
+Status: built and merged on 2026-12-30 (pull request 5). Jason asked to keep moving through the milestones and to hold all quizzes until the end of the project.
 
 **Goal:** a partner can receive signed events that survive failures, and a new developer can use the gateway from public docs and an SDK. This completes the MVP.
 
@@ -176,6 +176,102 @@ Status: started on 2026-12-30 on branch `webhooks`. Jason asked to keep moving t
 
 New tools: TypeScript 7.1.2 and `@types/node` for building the SDK only. Python 3.12 is what is installed; CI also tests 3.15.
 
+## Milestone 4: Cloud and console
+
+Status: planned on 2026-12-30, waiting for approval. Nothing exists in the cloud yet.
+
+**Goal:** a company's admin signs in to a console and manages the gateway, every change is recorded, and Terraform can create and destroy the whole system on Google Cloud for $0.
+
+**Requirements covered:** S-12, S-27, S-28, S-30, S-38 to S-41, G-13, G-14, and the rest of S-21. Also S-06 and S-07, and the threats left for this milestone: T-24, T-29, T-45, T-46, T-49.
+
+**Two parts.** 4A runs on the laptop and needs no account. 4B needs a Google Cloud account and starts only after a separate yes.
+
+### Design choices to approve
+
+| Choice | Decision | Downside accepted |
+|---|---|---|
+| Console shape | Next.js builds static pages. A small Go program, `cmd/console`, serves them, handles sign-in, and offers the admin API | No server-side rendering. In return, sign-in and permission checks live in one place, and there is one container less |
+| Separate from the gateway | The console is its own program with its own database role, `gateway_console`, limited to one tenant by row security | One more program. The public gateway never gains admin rights |
+| Sign-in | OpenID Connect authorization code flow with PKCE, using `coreos/go-oidc`. Dex runs it locally, Google in the cloud | Google sign-in needs an OAuth client made by hand once |
+| Who may enter | Only people the operator invited with `gatewayctl`, each in one tenant as admin or viewer. The first sign-in fixes the provider's user ID | No self-registration, and one person cannot belong to two tenants |
+| Session | A random ID in a `__Host-` cookie; only its hash is stored, in Postgres. Ends after 30 idle minutes or 8 hours. Changes also need a same-origin check | One database read for each request. In return, a session can be ended at once |
+| Audit log | Written in the same transaction as the change. Roles may add rows, never change or delete them. `gatewayctl` writes to it too | The database owner could still change it |
+| Webhook endpoints in the console | List, turn off or on, delete, replay, and see why one is off. Partners still create their own through the API | An admin cannot create one for a partner. In return, the console never handles signing secrets |
+| Charts | Each gateway adds counts per minute, route, and result to Postgres every 10 seconds | Percentiles are estimates from buckets, and a crash loses up to 10 seconds |
+| Backend trust (S-07) | Mutual TLS from the gateway to the sample backend. Certificates are re-read, so they rotate without a restart | We run a small local certificate authority |
+| Failing backends (S-06) | A circuit breaker for each backend, plus an optional health check | Each gateway instance learns about a failure by itself |
+
+### Cloud design
+
+| Part | Where | Why |
+|---|---|---|
+| Gateway, console | Cloud Run services, zero to a small maximum of instances. The gateway is billed by instance | The gateway works between requests (reloading, counting), and request billing slows the CPU then |
+| Webhook worker | Cloud Run worker pool, one instance | It polls all the time and accepts no requests |
+| Postgres, Redis, sample backend | One free `e2-micro` VM with no public address | Managed versions are not in the Free Tier. Downside: one machine, no failover, and 1 GB of memory |
+| Private network | Direct VPC egress for private addresses only | Webhooks leave through Cloud Run, so we need no Cloud NAT, which has no free amount |
+| Secrets | Five in Secret Manager: gateway, console, worker, database VM, migrations | Each program reads only its own. Six active versions are free, which leaves one for a rotation |
+| Tenant hosts | Cloud Run revision tags give each tenant a host, such as `acme---gateway-...run.app` | A custom domain or load balancer could cost money. **Not proven yet:** task 4.10 checks it first |
+| Terraform | `bootstrap` (state bucket, budget, GitHub trust) stays. `environment` (all the rest) is destroyed and recreated | A deleted GitHub trust keeps its name reserved for a while |
+
+### Cost
+
+Checked on 2026-12-30 against Google's pages for [Cloud Run](https://cloud.google.com/run/pricing), the [Free Tier](https://docs.cloud.google.com/free/docs/free-cloud-features), [networking](https://cloud.google.com/vpc/network-pricing), and [Secret Manager](https://cloud.google.com/secret-manager/pricing).
+
+| Item | Free each month | What that means here |
+|---|---|---|
+| Worker pool | 384,204 vCPU-seconds | About 106 hours with one vCPU, so it cannot run all month |
+| Gateway, billed by instance | 240,000 vCPU-seconds | About 66 hours with one vCPU |
+| VM | One `e2-micro` and 30 GB of standard disk in three US regions | Free all month |
+| Public IPv4 address | 1 hour, then $0.005 per hour | We use none |
+| Traffic to the internet | About 1 GB | Enough for demos, not for load tests |
+| Traffic between zones | None: $0.01 per GiB | Google does not say which zone Cloud Run traffic uses, so a demo could cost a fraction of a cent on a paid account |
+
+- **So the cloud environment exists only during demos.** `make cloud-down` removes it, and a check afterwards lists anything left.
+- **Proposed: the free trial, never upgraded.** Google does not bill a trial account. It ends after 90 days or $300, and then the resources are deleted. This is the only setup that really guarantees $0. It works only for someone who has never paid for Google Cloud, Maps Platform, or Firebase, and it needs a card.
+- If the trial is not possible: the Free Tier with a budget alert and a Cloud Run spend cap. The cap pauses Cloud Run, but does not cover the VM. That is close to $0, not a guarantee.
+- Load tests stay on the laptop.
+
+### Tasks
+
+**4A: on the laptop**
+
+| # | Task | Proof | Needs |
+|---|---|---|---|
+| 4.0 | Threats for the console and cloud, migration, shared types, admin API document | `make lint`; the document validates | - |
+| 4.1 | Store: users, sessions, audit log, traffic counts | `go test -race -run 'TestS12_\|TestS13_\|TestS28_\|TestS30_' ./internal/store` | 4.0 |
+| 4.2 | Sign-in, sessions, roles. Tests for a wrong state, nonce, audience, or issuer, an uninvited user, and a cross-site request | `go test -race ./internal/console` | 4.0 |
+| 4.3 | Admin API: routes, clients, keys, endpoints, audit log, charts. A viewer is refused every change | `go test -race -run 'TestS27_\|TestS12_Viewer' ./internal/console` | 4.0 |
+| 4.4 | Console pages, with notices for endpoints that were turned off | Playwright: an admin creates a key and sees it once; a viewer cannot | 4.0 |
+| 4.5 | Mutual TLS with rotation; circuit breaker and health checks | `go test -race -run 'TestS07_\|TestS06_' ./internal/proxy`, including a rotation under traffic with no failed request | - |
+| 4.6 | Caller's address from the trusted front end only; connection cap for each address (T-49, T-19) | `go test -race -run 'TestS04_\|TestS02_' ./internal/...`: a faked address is ignored | - |
+| 4.7 | Traffic counts in the gateway, containers, Terraform files | `terraform validate`; image scan; containers pass `make smoke` | 4.1 |
+| 4.8 | Assemble, attack tests for the console, independent review, fixes | `make acceptance`; no threat still planned | 4.1 to 4.7 |
+
+4.1 to 4.6 run at the same time, one folder each.
+
+**4B: in the cloud**
+
+| # | Task | Proof | Needs |
+|---|---|---|---|
+| 4.9 | Jason creates the account and the Google sign-in client. Then the bootstrap: budget alert first, state bucket, GitHub trust | The alert exists before any other resource; no key file exists | A separate yes |
+| 4.10 | Create the environment; check tenant hosts, the caller's address, private database, and TLS | Cloud smoke test; a port scan of our own project finds no database; a webhook to the metadata address is refused | 4.9 |
+| 4.11 | Deploy from GitHub Actions, from `main` only | A deploy from another branch is refused | 4.10 |
+| 4.12 | Destroy, recreate, destroy again | Saved output, and a check that nothing is left | 4.10 |
+| 4.13 | Architecture review with cost and AWS equivalents | `docs/ARCHITECTURE_REVIEW.md` | 4.12 |
+
+### New tools
+
+- Go: `coreos/go-oidc` 3.22.0 and `golang.org/x/oauth2`.
+- Console: Next.js 16.5.3, React 19.3.1, Recharts 3.11.3, and Playwright 1.66.1 for tests.
+- Terraform 1.17.3 with the Google provider 8.12.0; `google-github-actions/auth` 3.1.0. Terraform and the `gcloud` tool are not installed on this Mac.
+- Dex, as a local container for sign-in only.
+
+### What needs Jason
+
+- Before 4A: approve this plan, including installing Terraform and pulling the Dex image.
+- Before 4B: say whether the free trial is available. Jason creates the account and enters any card details, never Claude.
+- As before, I ask before merging into `main`. Quizzes wait for the end of the project.
+
 ## Versions checked on 2026-12-29
 
 | Tool | Current stable | Plan |
@@ -196,13 +292,5 @@ New tools: TypeScript 7.1.2 and `@types/node` for building the SDK only. Python 
 - The threat model comes first and blocks all other M2 work (S-31).
 - Tenants are companies that supply their own backend and key-server URLs. Those URLs can be aimed at internal addresses, just like webhooks. The address guard in S-20 therefore moves from M3 to M2 and covers all three.
 
-**Milestone 4, at $0**
-- Cloud SQL's smallest instance is $0.0105/hour (about $8/month) before storage. The cheapest managed Redis-compatible node listed is about $0.03/hour (about $22/month). Neither is in the Free Tier.
-- Proposed instead: Cloud Run for the gateway and console, plus one free `e2-micro` VM running Postgres and Redis in `us-central1`, `us-west1`, or `us-east1`. The VM has no external IP and is reached over the private network.
-- Downsides: one small machine, no failover, and we do our own backups. The architecture review must say this.
-- Free limits that shape the design: 30 GB standard disk, 0.5 GB of container images, 6 active secret versions, 1 GB/month outbound from the VM tier, 2 million Cloud Run requests, and 50 GiB of logs per project.
-- Free Tier still needs a billing account, so $0 is a design target and not a guarantee. A Cloud Run spend cap can enforce part of it.
-- The $300 trial would allow managed services at no charge, if the account is eligible. Decide at the start of M4.
-
 **Not assigned to any milestone in the requirements**
-- S-06 circuit breaker, S-07 mutual TLS, and S-26 OpenAPI are SHOULD items. Proposed: S-26 in M3, S-06 and S-07 at the start of M4.
+- S-06 circuit breaker, S-07 mutual TLS, and S-26 OpenAPI are SHOULD items. S-26 was built in M3; S-06 and S-07 are in M4.

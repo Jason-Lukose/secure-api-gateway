@@ -978,7 +978,8 @@ type LockClientParams struct {
 // apart (LockPurge, ShareWithPurge).
 //
 // The API's queries (gateway_app) filter by tenant and client. The worker's
-// (gateway_worker) serve every tenant.
+// (gateway_worker) serve every tenant. The console finds a row's client first and
+// then uses the API's queries.
 // Exclusive: creating endpoints (so that their count holds) and switching the
 // client off or on. The gateway may not lock rows of clients, so these are
 // advisory locks, held until commit.

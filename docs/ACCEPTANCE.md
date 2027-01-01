@@ -10,10 +10,13 @@
 | S-04 header safety | `TestS04_*` in `internal/proxy` |
 | S-05 budgeted safe retries | `TestS05_*` in `internal/proxy` |
 | S-04 credentials removed | `TestS04_CredentialsAreNotForwarded` in `internal/gateway`; `make attack` |
+| S-06 circuit breaker and health checks | `TestS06_*` in `internal/proxy` and `internal/gateway` |
+| S-07 mutual TLS to backends | `TestS07_*` in `internal/gateway`, `internal/config`, `cmd/samplebackend`; `make smoke` changes the certificates while it runs, tries another tenant's certificate, and calls the backend directly |
 | S-08 tokens fully checked | `TestS08_*` in `internal/token` and `internal/gateway`; `make smoke`; `make attack` |
 | S-09 key rotation, no fetch floods | `TestS09_*` in `internal/token` |
 | S-10 API keys | `TestS10_*` in `internal/apikey`, `internal/store`, `internal/gateway`, `cmd/gatewayctl`; `make smoke` revokes a key |
 | S-11 deny by default (route level) | `TestS11_*` in `internal/config` and `internal/gateway` |
+| S-12 console sign-in and roles | `TestS12_*` in `internal/console`, `internal/store`, `cmd/gatewayctl`; `make attack` and `make console-e2e` sign in through Dex |
 | S-13 tenant isolation | `TestS13_*` in `internal/store`, `internal/token`, `internal/gateway`; `make attack` |
 | Offboarding a partner (T-66) | `TestS13_DisabledClientGetsNothing` in `internal/store`; `make smoke` turns a client off |
 | S-14 limits across instances | `TestS14_*` in `internal/ratelimit` and `internal/gateway`; `make bench-limits` fails if any run is off by more than 1% |
@@ -24,15 +27,19 @@
 | S-19 two secrets during rotation | `TestS19_*` in `internal/webhook` and `internal/store`; `make partner-demo` |
 | S-20 private addresses blocked (webhooks) | `TestS20_Webhook*` in `internal/webhook`; `make attack` |
 | S-20 private addresses blocked (backends, key servers) | `TestS20_*` in `internal/netguard` and `cmd/gateway`; `make smoke` and `make attack` try cloud metadata |
-| S-21 failing endpoints turned off | `TestS21_*` in `internal/store`. The API shows the reason. The notice in the console waits for the console (Milestone 4) |
+| S-21 failing endpoints turned off | `TestS21_*` in `internal/store`. The API shows the reason, and the console's overview lists such endpoints under "Needs attention" (`console/e2e/webhooks.spec.ts`) |
 | S-22 SDKs | `make sdk-typescript` (Node 22 and 26 in CI), `make sdk-python` (Python 3.12 and 3.15 in CI) |
 | S-23 webhook verification | Both SDKs' webhook tests, each with a signature made by `openssl`; `make quickstart` and `make partner-demo` verify real deliveries |
 | S-24 quick start | `make quickstart` runs the code exactly as `docs/QUICKSTART.md` shows it |
 | S-25 sample partner app from public docs | `make partner-demo`; [what the docs left out](results/2026-12-30-partner-app.md) |
 | S-26 OpenAPI and changelog | `docs/api/`; contract tests in `internal/platform` compare the document with the handlers |
+| S-27 admin console | `make console-test` (mock server) and `make console-e2e` (real console) in Chromium; `TestS27_*` in `internal/console` and `internal/store` |
+| S-28 audit log | `TestS28_*` in `internal/store`; `make attack` checks who made a key and that the key itself is nowhere |
 | S-29 request ID everywhere | `TestS29_*` in `internal/observe` and `internal/apierr`; `make smoke` matches each response ID to a log line |
-| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md) and [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md) name the test or check for each |
+| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md), [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md), and [2026-12-30 console review](results/2026-12-30-console-review.md) name the test or check for each |
+| S-30 traffic charts | `TestS30_*` in `internal/traffic`, `internal/store`, `cmd/gateway`, `internal/gateway` |
 | S-31 threat model | [THREAT_MODEL.md](THREAT_MODEL.md); `make check-threats`, also part of `make lint` |
+| S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules. Nothing has been created in a cloud |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |
 | G-05 no secrets | `make secrets`, also in CI |

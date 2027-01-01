@@ -48,6 +48,15 @@ type state struct {
 	method  string
 	keyID   string
 	reason  string
+	limited bool
+}
+
+// Done describes a finished request whose route matched, for counting (S-30).
+type Done struct {
+	Tenant, Route string
+	Status        int
+	Limited       bool // refused by the gateway's own rate limit
+	Duration      time.Duration
 }
 
 func fromContext(ctx context.Context) *state {
@@ -90,6 +99,16 @@ func SetReason(ctx context.Context, reason string) {
 	}
 }
 
+// SetLimited records that the gateway's own rate limit refused this request, so
+// that it is not mistaken for a 429 from the backend.
+func SetLimited(ctx context.Context) {
+	if s := fromContext(ctx); s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.limited = true
+	}
+}
+
 // AddRetry counts one extra attempt against the backend.
 func AddRetry(ctx context.Context) {
 	if s := fromContext(ctx); s != nil {
@@ -100,8 +119,9 @@ func AddRetry(ctx context.Context) {
 }
 
 // Middleware must be the outermost handler, so that every response, including
-// errors, carries the request ID and is logged.
-func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) http.Handler {
+// errors, carries the request ID and is logged. done, if not nil, is called once
+// after each request whose route matched; it must not block.
+func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler, done func(Done)) http.Handler {
 	tracer := tp.Tracer("github.com/Jason-Lukose/secure-api-gateway/internal/observe")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +181,7 @@ func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) ht
 			}
 
 			st.mu.Lock()
-			tenant, route, retries := st.tenant, st.route, st.retries
+			tenant, route, retries, limited := st.tenant, st.route, st.retries, st.limited
 			for _, a := range [][2]string{
 				{"client", st.client}, {"auth_method", st.method}, {"key_id", st.keyID}, {"reason", st.reason},
 			} {
@@ -187,6 +207,7 @@ func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) ht
 				span.SetStatus(codes.Error, "")
 			}
 			span.End()
+			took := time.Since(start)
 
 			traceID := ""
 			if sc := span.SpanContext(); sc.HasTraceID() {
@@ -200,13 +221,17 @@ func Middleware(log *slog.Logger, tp trace.TracerProvider, next http.Handler) ht
 				slog.String("path", path),
 				slog.Int("status", rw.status),
 				slog.Int64("bytes", rw.bytes),
-				slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
+				slog.Float64("duration_ms", float64(took.Microseconds())/1000),
 				slog.String("tenant", tenant),
 				slog.String("route", route),
 				slog.Int("retries", retries),
 				slog.String("remote_ip", remoteIP),
 				slog.String("client_request_id", clientID),
 			}, extra...)...)
+
+			if done != nil && route != "" {
+				done(Done{Tenant: tenant, Route: route, Status: rw.status, Limited: limited, Duration: took})
+			}
 
 			if abort {
 				panic(http.ErrAbortHandler) // net/http drops the connection

@@ -46,7 +46,7 @@ routes:
     redis_down: strict
     backend: https://backend.test:9443
     max_body_bytes: 9000000000
-    timeouts: {connect: 1ns, first_byte: 1500ms, response_idle: 7m, total: 2h}
+    timeouts: {connect: 1ns, first_byte: 1500ms, response_idle: 4m, total: 5m}
   - id: b-SFX
     tenant: TB
     host: b-SFX.test
@@ -306,17 +306,20 @@ func TestMigrateWaitsForTheAdvisoryLock(t *testing.T) {
 
 func TestErrorsDoNotContainPasswords(t *testing.T) {
 	const secret = "hunter2-secret"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	for _, u := range []string{
 		"postgres://gateway_app:" + secret + "@127.0.0.1:55432/gateway?sslmode=disable", // wrong password
 		"postgres://gateway_app:" + secret + "@127.0.0.1:1/gateway?sslmode=disable",     // nothing listening
 		"postgres://gateway_app:" + secret + "@127.0.0.1:port/gateway",                  // unparsable
 		"host=127.0.0.1 password=" + secret + " sslmode=bogus",
 	} {
-		_, openErr := Open(ctx, u)
-		_, adminErr := OpenAdmin(ctx, u)
-		for _, err := range []error{openErr, adminErr, Migrate(ctx, u)} {
+		for _, connect := range []func(context.Context) error{
+			func(ctx context.Context) error { _, err := Open(ctx, u); return err },
+			func(ctx context.Context) error { _, err := OpenAdmin(ctx, u, "tester"); return err },
+			func(ctx context.Context) error { return Migrate(ctx, u) },
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond) // or it would wait for Postgres to start
+			err := connect(ctx)
+			cancel()
 			if err == nil {
 				t.Errorf("connected with a bad URL")
 			} else if strings.Contains(err.Error(), secret) {

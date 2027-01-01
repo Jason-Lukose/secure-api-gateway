@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: Secure API Gateway - webhook API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Partners use this API to manage where they receive events. A company's own
     backend uses it to publish them.
@@ -278,7 +278,7 @@ components:
         enabled: { type: boolean }
         disabled_reason:
           type: [string, "null"]
-          enum: [by_owner, by_operator, gone, failing, null]
+          enum: [by_owner, by_operator, by_company, gone, failing, null]
           description: "`gone`: it answered 410. `failing`: at least 20 attempts in a row failed over 24 hours"
         failing_since: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }

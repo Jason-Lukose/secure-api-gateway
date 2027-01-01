@@ -52,7 +52,7 @@ func newHarness(t *testing.T, next http.HandlerFunc) *harness {
 	t.Helper()
 	h := &harness{logs: &syncBuffer{}, spans: tracetest.NewSpanRecorder()}
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(h.spans))
-	h.srv = httptest.NewServer(Middleware(slog.New(slog.NewJSONHandler(h.logs, nil)), tp, next))
+	h.srv = httptest.NewServer(Middleware(slog.New(slog.NewJSONHandler(h.logs, nil)), tp, next, nil))
 	h.url = h.srv.URL
 	t.Cleanup(h.srv.Close)
 	return h
@@ -435,7 +435,7 @@ func TestS29_TracingOffStillLogs(t *testing.T) {
 		t.Fatalf("provider = %T, want noop", tp)
 	}
 	var logs bytes.Buffer
-	handler := Middleware(slog.New(slog.NewJSONHandler(&logs, nil)), tp, http.NotFoundHandler())
+	handler := Middleware(slog.New(slog.NewJSONHandler(&logs, nil)), tp, http.NotFoundHandler(), nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
 	if !strings.Contains(logs.String(), `"trace_id":""`) || !strings.Contains(logs.String(), rec.Header().Get(apierr.RequestIDHeader)) {

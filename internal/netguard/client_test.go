@@ -17,7 +17,7 @@ import (
 // loopbackClient may reach local test servers, so the other protections can be
 // tested on their own.
 func loopbackClient(timeout time.Duration, maxBody int64) *http.Client {
-	return New([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}).HTTPClient(timeout, maxBody, nil)
+	return New([]Allowed{{Prefix: netip.MustParsePrefix("127.0.0.1/32")}}).HTTPClient(timeout, maxBody, nil)
 }
 
 func fetch(t *testing.T, c *http.Client, url string) (*http.Response, []byte, error) {

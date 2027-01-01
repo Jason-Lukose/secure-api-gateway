@@ -98,14 +98,17 @@ func TestReload_KeepsServingThroughAnOutage(t *testing.T) {
 
 func TestOpenSource_RefusesUnsafeSettings(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
+	wants := map[string]string{
+		"database without Redis": "REDIS_ADDR", "listen everywhere": "GATEWAY_LISTEN", "allow every address": "GATEWAY_ALLOW_PRIVATE", "missing CA file": "GATEWAY_EXTRA_CA_FILE",
+	}
 	for name, env := range map[string]map[string]string{
 		"database without Redis": {"DATABASE_URL": "postgres://x", "GATEWAY_LISTEN": "127.0.0.1:0"},
-		"listen everywhere":      {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "0.0.0.0:8080"},
+		"listen everywhere":      {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "0.0.0.0:8080", "WEBHOOK_SEALING_KEY": testSealingKey},
 		"allow every address":    {"GATEWAY_ALLOW_PRIVATE": "0.0.0.0/0"},
 		"missing CA file":        {"DATABASE_URL": "postgres://x", "REDIS_ADDR": "127.0.0.1:1", "GATEWAY_LISTEN": "127.0.0.1:0", "GATEWAY_EXTRA_CA_FILE": "/does/not/exist", "WEBHOOK_SEALING_KEY": testSealingKey},
 	} {
-		if _, err := openSource(t.Context(), "../../config/routes.yaml", func(k string) string { return env[k] }, log); err == nil {
-			t.Errorf("%s: started", name)
+		if _, err := openSource(t.Context(), "../../config/routes.yaml", func(k string) string { return env[k] }, log); err == nil || !strings.Contains(err.Error(), wants[name]) {
+			t.Errorf("%s: %v, want an error about %s", name, err, wants[name])
 		}
 	}
 }

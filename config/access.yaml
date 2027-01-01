@@ -54,6 +54,24 @@ routes:
     path_prefix: /metadata
     policy: public
     backend: http://169.254.169.254
+  - id: acme-secure # mutual TLS; see backend-tls.yaml
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /secure
+    policy: public
+    backend: https://127.0.0.1:9444
+  - id: acme-redis # a tenant trying to reach our Redis; always refused
+    tenant: acme
+    host: api.acme.test
+    path_prefix: /redis
+    policy: public
+    backend: http://127.0.0.1:56379
+  - id: globex-borrow # a tenant trying to use acme's client certificate; always refused
+    tenant: globex
+    host: api.globex.test
+    path_prefix: /borrow
+    policy: public
+    backend: https://127.0.0.1:9444
   - id: globex-orders
     tenant: globex
     host: api.globex.test

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Jason-Lukose/secure-api-gateway/internal/gateway"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/observe"
+	"github.com/Jason-Lukose/secure-api-gateway/internal/secretsfile"
 	"github.com/Jason-Lukose/secure-api-gateway/internal/server"
 )
 
@@ -24,6 +25,15 @@ const (
 	shutdownGrace = 15 * time.Second // for open requests to finish
 	cutoffGrace   = 5 * time.Second  // for cut-off requests to log, and to send traces
 )
+
+// graces returns shutdownGrace and cutoffGrace, or less on Cloud Run, which kills
+// the program after 10 seconds. The last traffic counts need some of those too.
+func graces(cloudRun bool) (shutdown, cutoff time.Duration) {
+	if cloudRun {
+		return 5 * time.Second, time.Second
+	}
+	return shutdownGrace, cutoffGrace
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -33,6 +43,9 @@ func main() {
 }
 
 func run() error {
+	if err := secretsfile.Load(); err != nil {
+		return err
+	}
 	path := flag.String("config", envOr("GATEWAY_CONFIG", "config/routes.yaml"), "route file, used when DATABASE_URL is not set")
 	flag.Parse()
 
@@ -56,6 +69,12 @@ func run() error {
 		return err
 	}
 	src.deps.Tracer = tp
+	// Stopped after the last request and before the database is closed.
+	rec, stopCounting := src.count(log)
+	defer stopCounting()
+	if rec != nil {
+		src.deps.Done = func(d observe.Done) { rec.Record(d.Tenant, d.Route, d.Status, d.Limited, d.Duration) }
+	}
 	gw, err := gateway.New(src.snap, src.deps)
 	if err != nil {
 		return err
@@ -70,15 +89,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ln = server.LimitListener(ln, src.snap.Limits.MaxConnections)
+	ln = server.LimitListener(ln, src.snap.Limits.MaxConnections, src.snap.Limits.MaxPerAddress, log)
 	log.Info("gateway listening", "addr", ln.Addr().String(), "routes", len(src.snap.Routes), "database", src.load != nil)
 
-	return errors.Join(serve(ctx, stop, srv, ln, shutdownGrace, log), flushTraces(flush))
+	grace, cutoff := graces(src.deps.CloudRun)
+	return errors.Join(serve(ctx, stop, srv, ln, grace, cutoff, log), flushTraces(flush, cutoff))
 }
 
 // serve runs until ctx ends, then gives open requests up to grace to finish.
-// Requests still open after that are cut off, but they are still logged.
-func serve(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, grace time.Duration, log *slog.Logger) error {
+// Requests still open after that are cut off, and get up to cutoff to be logged.
+func serve(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, grace, cutoff time.Duration, log *slog.Logger) error {
 	var open sync.WaitGroup
 	next := srv.Handler
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +127,7 @@ func serve(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, 
 		go func() { open.Wait(); close(finished) }()
 		select {
 		case <-finished:
-		case <-time.After(cutoffGrace):
+		case <-time.After(cutoff):
 		}
 	}
 	if serveErr := <-failed; !errors.Is(serveErr, http.ErrServerClosed) {
@@ -116,8 +136,8 @@ func serve(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, 
 	return err
 }
 
-func flushTraces(flush func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cutoffGrace)
+func flushTraces(flush func(context.Context) error, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	return flush(ctx)
 }

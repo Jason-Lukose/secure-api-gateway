@@ -24,6 +24,15 @@ var (
 	identityPrefixes = []string{"x-forwarded", "x-original-", "x-auth-request-", "x-envoy-", "x-gateway-"}
 )
 
+// hopHeader marks every request that the gateway sends to a backend.
+const hopHeader = "X-Gateway-Hop"
+
+// Looped reports whether r already passed through a gateway. A company can point a
+// route at the gateway's own address, and then one request would call it again and
+// again until no connection is left for anyone (T-85). A caller who fakes the
+// header only gets their own request refused.
+func Looped(r *http.Request) bool { return len(r.Header.Values(hopHeader)) > 0 }
+
 // IsCredentialHeader reports whether name, in any spelling, is where a caller
 // puts an API key or a token.
 func IsCredentialHeader(name string) bool {
