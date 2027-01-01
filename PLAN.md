@@ -249,15 +249,42 @@ Checked on 2026-12-30 against Google's pages for [Cloud Run](https://cloud.googl
 
 4.1 to 4.6 run at the same time, one folder each.
 
-**4B: in the cloud**
+**4B: in the cloud** (planned on 2026-12-31, waiting for a yes)
 
-| # | Task | Proof | Needs |
-|---|---|---|---|
-| 4.9 | Jason creates the account and the Google sign-in client. Then the bootstrap: budget alert first, state bucket, GitHub trust | The alert exists before any other resource; no key file exists | A separate yes |
-| 4.10 | Create the environment; check tenant hosts, the caller's address, private database, and TLS | Cloud smoke test; a port scan of our own project finds no database; a webhook to the metadata address is refused | 4.9 |
-| 4.11 | Deploy from GitHub Actions, from `main` only | A deploy from another branch is refused | 4.10 |
-| 4.12 | Destroy, recreate, destroy again | Saved output, and a check that nothing is left | 4.10 |
-| 4.13 | Architecture review with cost and AWS equivalents | `docs/ARCHITECTURE_REVIEW.md` | 4.12 |
+Google's terms were checked again on 2026-12-31. The [trial](https://docs.cloud.google.com/free/docs/free-cloud-features) is still 90 days or $300, and Google charges nothing unless you upgrade by hand. Google [documents](https://docs.cloud.google.com/run/docs/triggering/https-request) the tenant address format `TAG---SERVICE-NUMBER.REGION.run.app`, for names of at most 63 characters; ours have about 30. Worker pools are [generally available](https://docs.cloud.google.com/run/docs/release-notes). All of this is still untested with our files.
+
+| # | Task | Who | Proof | Needs |
+|---|---|---|---|---|
+| 4.9a | Prepare on the laptop: the three changes below | Claude | `make cloud-check`, `make lint` | Yes to the plan |
+| 4.9b | Create the trial account, an empty project, and the Google sign-in client; install and sign in to `gcloud` | Jason | The billing page says "free trial" | 4.9a |
+| 4.9c | Bootstrap: budget alert first, then state buckets, accounts, GitHub trust | Jason starts it, Claude reads the output | The alert exists before anything else; no key file exists | 4.9b |
+| 4.10 | Create the environment and run the cloud checks | Jason starts it, Claude checks | `make cloud-smoke` | 4.9c |
+| 4.11 | Deploy from GitHub Actions, from `main` only | Jason approves, Claude starts it | It works from `main`; another branch is refused (T-82) | 4.10 |
+| 4.12 | Destroy, recreate, destroy again | Jason starts it, Claude checks | Saved output; `check-empty.sh` finds nothing | 4.11 |
+| 4.13 | Architecture review with cost and AWS equivalents | Claude | `docs/ARCHITECTURE_REVIEW.md` | 4.12 |
+
+Jason starts `make cloud-up` and `make cloud-down` in the terminal, because they ask for the sign-in client's secret and for a typed confirmation. Claude never sees or types a password, secret, or card.
+
+**Changes to make first (4.9a)**
+
+1. **A limited account for the laptop too (S-38).** Today `up.sh` and `down.sh` use Jason's own login for the environment, which may do anything. They will borrow the rights of the deploy account (`gw-deploy`) for an hour instead. Only the bootstrap needs the owner. This also proves that the deploy account's rights are enough, before GitHub uses it.
+2. **`make cloud-smoke`.** It does not exist yet. It will check:
+   - both tenant addresses answer over HTTPS, and plain HTTP gives no data
+   - a public route reaches the sample backend, which also proves mutual TLS
+   - a protected route refuses a missing key and another tenant's key
+   - a faked `X-Forwarded-For` does not appear as the caller in the logs (T-49)
+   - a webhook to the metadata address is refused
+   - a second `terraform plan` shows no change, and the state holds no password (T-81)
+3. **No port scan.** The public addresses belong to Google's shared front end, and we test only systems Jason owns (S-34). The proof for T-83 is instead that the VM has no public address, that no forwarding rule exists, and that the firewall allows only our subnet.
+
+**Stop and ask if**
+
+- the trial is not offered, or anything asks to upgrade the account
+- the budget alert does not appear
+- Terraform wants to create something that is not in the cloud design above
+- a check fails in a way that needs a paid service to fix
+
+**Expected first-run trouble:** missing API or account rights, the VM needing longer than three minutes, and 1 GB of memory being tight. Each can be fixed in the files and run again. The demo is destroyed at the end of every working session, also after a failure.
 
 ### New tools
 
@@ -269,7 +296,7 @@ Checked on 2026-12-30 against Google's pages for [Cloud Run](https://cloud.googl
 ### What needs Jason
 
 - Before 4A: approve this plan, including installing Terraform and pulling the Dex image.
-- Before 4B: say whether the free trial is available. Jason creates the account and enters any card details, never Claude.
+- Before 4B: approve the plan, say whether the free trial is available (never paid for Google Cloud, Maps Platform, or Firebase, and no earlier trial), and allow installing `gcloud`. Jason creates the account and enters any card details, never Claude.
 - As before, I ask before merging into `main`. Quizzes wait for the end of the project.
 
 ## Versions checked on 2026-12-29
