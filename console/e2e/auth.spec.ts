@@ -12,6 +12,7 @@ test.describe("sign-in and sign-out", () => {
 
   test("a session that ends while the page is open leads to sign-in", async ({ page, signIn, context }) => {
     await signIn();
+    await settled(page); // a request still under way would lead to sign-in before the click
     await context.clearCookies();
     await page.getByRole("link", { name: "Audit log" }).click();
     await expect(page).toHaveURL(/\/signin$/);
