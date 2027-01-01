@@ -20,11 +20,11 @@ Measured on one laptop, without TLS or a real network:
 
 | What | Result |
 |---|---|
-| Added delay at 1,000 requests/sec, public route | 0.180 ms at p95 |
-| Same, with API key, scope, and shared limit | 0.831 ms at p95 (busy machine) |
-| Error of a limit shared by three gateways, over 30 s | 0.00% in the latest run, at most 0.07% in the one before |
+| Added delay at 1,000 requests/sec, public route | 0.231 ms at p95 |
+| Same, with API key, scope, and shared limit | 0.634 ms at p95 |
+| Error of a limit shared by three gateways, over 30 s | at most 0.07% in three recorded runs |
 
-Sources: [speed](results/2026-12-30-access-73e2305/README.md), [limits](results/2026-12-30-limits-73e2305/README.md), [earlier limits](results/2026-12-29-limits-54a8bec/README.md). Later changes have not been measured.
+Sources: [speed](results/2026-12-31-access-2508842/README.md) and [limits](results/2026-12-31-limits-2508842/README.md), measured on 2026-12-31, with [earlier](results/2026-12-30-limits-73e2305/README.md) [limit runs](results/2026-12-29-limits-54a8bec/README.md).
 
 Independent AI reviewers attacked each milestone. The last review found 11 problems, two of them serious: one request could loop through the gateway until it used every connection, and a deploy could have replaced the database. [All 11 are fixed](results/2026-12-30-console-review.md).
 
@@ -41,4 +41,4 @@ Independent AI reviewers attacked each milestone. The last review found 11 probl
 
 - Run it in the cloud. The Terraform files pass offline checks but have never created anything.
 - Have a person review the threat model, and two people time the quick start.
-- Measure again on a quiet machine, with TLS and a real network.
+- Measure again with TLS and a real network.

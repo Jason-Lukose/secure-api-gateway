@@ -44,12 +44,26 @@
 | S-36 networking explained | [NETWORKING.md](NETWORKING.md), from captures made by `make lab` |
 | S-37 five faults | `make lab` breaks, diagnoses, and repairs each one, and fails if the proof is missing; [raw output](results/2026-12-31-networking/README.md) |
 | S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules. Nothing has been created in a cloud |
+| S-39 secrets and a private database | Offline only so far: the Terraform tests check that each program may read only its own secret, that secrets are write-only, and that the database machine has no public address. The real check is in part 4B |
+| S-40 deploy from GitHub | Offline only so far: a Terraform test checks that only this repository's `main` is trusted. The workflow has never run |
+| G-01 `CLAUDE.md` is current | Manual: read at the end of every milestone |
 | G-02 one-command start | Manual: fresh clone, then `make run` |
 | G-03 CI on pull requests | `.github/workflows/ci.yml`; [PR 2](https://github.com/Jason-Lukose/secure-api-gateway/pull/2) shows a broken policy check failing CI |
+| G-04 every MUST has a check | Manual: compare this list with the requirements. Last done on 2026-12-31 |
 | G-05 no secrets | `make secrets`, also in CI |
+| G-06 synthetic data only | Manual: every company, person, and key in the repository is made up. Users have `.test` addresses, which cannot exist on the internet |
+| G-07 decisions recorded | Manual: [adr/](adr) has 24 records, each with its context, decision, and accepted downsides. **Partly met:** 9, 11, 16, 17, 18, and 23 do not list the options considered |
+| G-08 small, clear commits | Manual: read `git log` |
 | S-34 attack only our own systems | `make attack` refuses a target that is not on this machine |
 | G-09, G-10 recorded benchmark | `make bench`, `make bench-limits`; results in `docs/results/` |
+| G-11 baseline before improvement | [The first benchmark](results/2026-12-29-baseline-2a90c34/README.md) was recorded before sign-in and limits existed |
+| G-13 free by default | Manual: "Cost" in the [README](../README.md). Everything runs locally |
+| G-14 budget alert and teardown | Offline only so far: a Terraform test checks the budget alert. `make cloud-down` has never run against a real cloud |
+| G-16 README | Manual: it has the problem, a picture, diagrams, a quick start, results, and limitations |
+| G-18 case study | [CASE_STUDY.md](CASE_STUDY.md) |
+
+G-12 and G-15 are about AI features, and this project has none.
 
 Known gap in S-29: Go's HTTP server answers malformed requests (400) and oversized headers (431) before gateway code runs. Those responses have no request ID.
 
-Not done, because they need a person: S-35 (threat model review), G-17 (video), and two people timing the quick start. See [PEOPLE.md](PEOPLE.md) and [DEMO.md](DEMO.md).
+Not done: S-41 (architecture review) waits for part 4B. These need a person: S-35 (threat model review), G-17 (video), and two people timing the quick start. See [PEOPLE.md](PEOPLE.md) and [DEMO.md](DEMO.md).

@@ -132,6 +132,6 @@ Also decided: public GitHub repository, $0 cloud budget.
 | Metric | Value | Date | Raw output |
 |---|---|---|---|
 | Added latency at p95, 1,000 requests/sec, one laptop, no TLS | 0.209 ms | 2026-12-29 | [baseline](docs/results/2026-12-29-baseline-2a90c34/README.md) |
-| Same, with API key, scope, and Redis limit, before review fixes | 0.647 ms | 2026-12-29 | [access](docs/results/2026-12-29-access-34eae8a/README.md) |
-| Same, current code, busy machine (repeat when quiet) | 0.831 ms | 2026-12-30 | [access](docs/results/2026-12-30-access-73e2305/README.md) |
-| Limit error across three instances, 30 s | 0.00% (0.07% at most the day before) | 2026-12-30 | [limits](docs/results/2026-12-30-limits-73e2305/README.md) |
+| Same, public route, current code | 0.231 ms | 2026-12-31 | [access](docs/results/2026-12-31-access-2508842/README.md) |
+| Same, with API key, scope, and Redis limit, current code | 0.634 ms | 2026-12-31 | [access](docs/results/2026-12-31-access-2508842/README.md) |
+| Limit error across three instances, 30 s | 0.07% at most in three recorded runs | 2026-12-31 | [limits](docs/results/2026-12-31-limits-2508842/README.md) |
