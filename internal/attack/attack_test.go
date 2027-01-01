@@ -91,7 +91,13 @@ func issuerClient(t *testing.T) *http.Client {
 
 func issue(t *testing.T, audience, scope string) string {
 	t.Helper()
-	res, err := issuerClient(t).PostForm("https://127.0.0.1:9443/token", url.Values{"client_id": {"partner-9"}, "audience": {audience}, "scope": {scope}})
+	return issueFor(t, audience, scope, "5m")
+}
+
+// issueFor makes a token that lasts ttl. Below zero, it has already expired.
+func issueFor(t *testing.T, audience, scope, ttl string) string {
+	t.Helper()
+	res, err := issuerClient(t).PostForm("https://127.0.0.1:9443/token", url.Values{"client_id": {"partner-9"}, "audience": {audience}, "scope": {scope}, "ttl": {ttl}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +166,7 @@ func TestAttack_ForgedTokens(t *testing.T) {
 		"added scope":           parts[0] + "." + richer + "." + parts[2],
 		"signature removed":     parts[0] + "." + parts[1] + ".",
 		"other audience":        issue(t, "billing-api", "orders:read"),
+		"expired":               issueFor(t, "acme-api", "orders:read", "-5m"),
 	} {
 		if code, _, body := call(t, "GET", acme, "/orders/echo", "Authorization", "Bearer "+tok); code != 401 {
 			t.Errorf("%s: %d %s", name, code, body)

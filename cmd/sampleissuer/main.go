@@ -94,8 +94,8 @@ func newHandler(issuer string, key *ecdsa.PrivateKey) http.Handler {
 		ttl := defaultTTL
 		if v := r.PostFormValue("ttl"); v != "" {
 			d, err := time.ParseDuration(v)
-			if err != nil || d <= 0 || d > maxTTL {
-				http.Error(w, "ttl must be a duration up to 1h", http.StatusBadRequest)
+			if err != nil || d.Abs() > maxTTL { // below zero: a token that has expired, for tests
+				http.Error(w, "ttl must be a duration from -1h to 1h", http.StatusBadRequest)
 				return
 			}
 			ttl = d
