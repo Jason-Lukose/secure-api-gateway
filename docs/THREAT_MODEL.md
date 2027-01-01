@@ -89,7 +89,7 @@ Status: **built** (test exists), **planned** (Milestone 2 task), **later** (name
 | T-16 | T | Two sets of credentials, or duplicates, so checks disagree | Refuse a request with more than one credential | `TestS08_MultipleCredentialsRejected` | built |
 | T-17 | D | Slow headers, slow body, or a client that stops reading | Separate deadlines for each | `TestS02_SlowHeadersDisconnected`, `TestS02_StalledBodyIsCutOff`, `TestS02_ClientThatStopsReadingIsDisconnected` | built |
 | T-18 | D | Oversized body or headers | Fixed limits | `TestS02_BodySizeBoundary`, `TestS02_HeaderBytesLimit`, `TestS02_HeaderCountLimit` | built |
-| T-19 | D | Too many open connections | Cap on total connections, and a cap for each address. Behind Cloud Run, its own limits apply instead | `TestS02_ConnectionCap`, `TestS02_ConnectionCapPerAddress` | built |
+| T-19 | D | Too many open connections | Cap on total connections, and a cap for each address. Behind Cloud Run, its own limits apply instead | `TestS02_ConnectionCap`, `TestS02_ConnectionCapPerAddress`, `TestS02_RunningGatewayCapsEachAddress`, `TestS02_ConsoleCapsEachAddress` | built |
 | T-20 | D | One client uses all capacity, or spreads calls over several instances | Atomic per-client counters in Redis; refused callers are remembered locally, so their flood does not slow Redis for others | `TestS14_LimitHoldsAcrossInstances`, `TestS14_RefusedFloodDoesNotReachRedis` | built |
 | T-21 | D | Attacker takes Redis down to remove limits | Sensitive routes refuse (503); others use a small local limit | `TestS16_RedisDownBehaviour` | built |
 | T-22 | R | Forged log lines or request IDs hide an attack | IDs are ours; caller text is cleaned and shortened | `TestS29_ForgedIDIsNotTrusted`, `TestS29_InputCannotForgeLogLinesAndIsBounded` | built |
@@ -188,6 +188,10 @@ Two new boundaries. **B8:** an admin's browser talks to the console. **B9:** Goo
 | T-81 | I | A cloud secret ends up in Terraform state, an image, or a log | Write-only arguments; each program may read only its own secret | Check of the plan and state in 4B | later: 4B |
 | T-82 | E | Someone else's GitHub workflow deploys to our project | The trust names this repository and `main` only; no key files | Refused deploy in 4B | later: 4B |
 | T-83 | I | Postgres or Redis is reachable from the internet | The VM has no public address, and the firewall allows only our subnet | Port scan in 4B | later: 4B |
+| T-84 | D, I | A company takes the ID that another company's route needs, or learns which IDs others use | A route ID is unique within its tenant only | `TestT84_RouteIDsBelongToTheTenant`, `TestT84_SameRouteIDInTwoTenants` | built |
+| T-85 | D | A company points a route at the gateway itself, so that one request goes round until no connection is left | Every forwarded request is marked, and a marked request is refused; no timeout may be longer than 5 minutes | `TestT85_LoopStopsAtOnce`, `TestConfig_RejectedNumbersAndDurations` | built |
+| T-86 | D | A company makes so many routes or health checks that reloads slow down for everyone, or that the checks attack someone | In the console, at most 200 routes and 10 different health checks for each tenant | `TestT86_TenantLimits` | built |
+| T-87 | D | One visitor keeps every sign-in slot of the console busy | A limit for each address on finishing a sign-in | `TestT87_SignInsAreLimitedByAddress` | built |
 
 
 ## Out of scope

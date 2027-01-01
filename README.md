@@ -109,6 +109,8 @@ One client spread its calls over three gateways for 30 seconds. At limits of 1,5
 - A tenant with invalid stored settings is taken offline (404) until they are corrected.
 - Limits by address count everyone behind one shared address as one caller. Behind a load balancer the gateway sees the real address only in its Cloud Run mode, which has not run in the cloud yet.
 - One partner whose calls keep breaking a backend can briefly block that company's other partners from it, because they share one circuit breaker.
+- A route can take at most 5 minutes in all. In the console a company can have 200 routes and 10 different health checks.
+- One gateway cannot stand behind another: the second one takes the request for a loop.
 - Changing the certificate authority of a backend needs a file with both the old and the new one for a while.
 - Turning off a webhook endpoint does not stop the partner from adding a new one. Turning off the client does.
 - API tokens were tested with a small local issuer, and console sign-in with Dex, not yet with a hosted identity provider.

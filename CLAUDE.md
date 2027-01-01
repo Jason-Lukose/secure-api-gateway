@@ -16,6 +16,8 @@ Known issues:
 - One partner can open the circuit breaker for a whole tenant's backend (ADR 23).
 - API keys stop working about 10 seconds into a Postgres outage (ADR 10).
 - Many slow (not failing) endpoints of one tenant slow down its other partners' events (ADR 18).
+- Every route change closes the idle backend connections of all tenants.
+- One gateway cannot stand behind another: `X-Gateway-Hop` marks loops (ADR 3).
 - G-16 demo GIF and G-17 video are not made.
 
 ## Commands

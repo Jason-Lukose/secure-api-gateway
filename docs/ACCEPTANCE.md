@@ -36,7 +36,7 @@
 | S-27 admin console | `make console-test` (mock server) and `make console-e2e` (real console) in Chromium; `TestS27_*` in `internal/console` and `internal/store` |
 | S-28 audit log | `TestS28_*` in `internal/store`; `make attack` checks who made a key and that the key itself is nowhere |
 | S-29 request ID everywhere | `TestS29_*` in `internal/observe` and `internal/apierr`; `make smoke` matches each response ID to a log line |
-| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md) and [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md) name the test or check for each |
+| Review findings | [2026-12-29 security review](results/2026-12-29-security-review.md) names a test for each fix; [2026-12-30 access review](results/2026-12-30-access-review.md), [2026-12-30 webhooks review](results/2026-12-30-webhooks-review.md), and [2026-12-30 console review](results/2026-12-30-console-review.md) name the test or check for each |
 | S-30 traffic charts | `TestS30_*` in `internal/traffic`, `internal/store`, `cmd/gateway`, `internal/gateway` |
 | S-31 threat model | [THREAT_MODEL.md](THREAT_MODEL.md); `make check-threats`, also part of `make lint` |
 | S-38 cloud setup as code | Offline only so far: `make cloud-check` validates the Terraform files and tests their rules. Nothing has been created in a cloud |
