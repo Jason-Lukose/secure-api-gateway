@@ -5,12 +5,6 @@ offline only. Expect to fix something the first time.
 
 The cloud demo exists only while you show it. Create it, use it, destroy it.
 
-## Before the first use
-
-The programs cannot yet read their settings in the cloud. They need two changes
-first: `SECRETS_FILE` (one mounted file with all settings) and `REDIS_PASSWORD`.
-Without them the Cloud Run programs do not start.
-
 ## What it costs
 
 The prices and free amounts are in [PLAN.md](../PLAN.md), section "Cost",
@@ -125,6 +119,11 @@ Raise the number and apply again:
 This makes a new VM with an **empty database**. Keep using the same number
 afterwards, or destroy the demo and start again. A new OAuth secret also needs a
 new number.
+
+If you deploy from GitHub, also set the repository variable `GCP_SECRETS_VERSION`
+to the same number. The workflow stops if its plan would delete the database VM.
+Zone, tenants, and SSH access are set only by `make cloud-up`; if you changed
+them there, do not deploy from GitHub.
 
 The certificates last 30 days. A demo should not live that long.
 

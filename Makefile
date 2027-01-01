@@ -48,6 +48,8 @@ TERRAFORM ?= $(if $(wildcard bin/tools/terraform),$(CURDIR)/bin/tools/terraform,
 cloud-check: ## Check the Terraform files offline; needs no account
 	"$(TERRAFORM)" fmt -check -recursive deploy/cloud
 	for d in bootstrap environment; do (cd deploy/cloud/$$d && "$(TERRAFORM)" init -backend=false -input=false >/dev/null && "$(TERRAFORM)" validate && "$(TERRAFORM)" test) || exit 1; done
+	echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["create"]}}]}' | ./deploy/cloud/check-plan.sh
+	! echo '{"resource_changes":[{"type":"google_compute_instance","change":{"actions":["delete","create"]}}]}' | ./deploy/cloud/check-plan.sh 2>/dev/null
 
 cloud-up: ## Create the cloud demo (PROJECT=your-project-id; read docs/CLOUD.md first)
 	PROJECT_ID="$(PROJECT)" ./deploy/cloud/up.sh

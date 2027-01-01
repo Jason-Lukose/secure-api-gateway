@@ -52,9 +52,12 @@ jobs:
           TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
           TF_VAR_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
           TF_VAR_region: ${{ vars.GCP_REGION }}
+          TF_VAR_secrets_version: ${{ vars.GCP_SECRETS_VERSION || 1 }}
           TF_VAR_oidc_client_id: ${{ secrets.OIDC_CLIENT_ID }}
           TF_VAR_oidc_client_secret: ${{ secrets.OIDC_CLIENT_SECRET }}
         run: |
           export TF_VAR_image_tag="${GITHUB_SHA::12}"
           terraform init -input=false -backend-config="bucket=$PROJECT_ID-tfstate-environment"
-          terraform apply -input=false -auto-approve
+          terraform plan -input=false -out="$RUNNER_TEMP/plan"
+          terraform show -json "$RUNNER_TEMP/plan" | ../check-plan.sh
+          terraform apply -input=false "$RUNNER_TEMP/plan"
