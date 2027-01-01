@@ -4,7 +4,9 @@ Date: 2026-12-30. Status: accepted.
 
 **Context.** An API key can be stored as a hash because we only compare it. A signing secret must be read back to sign, so it cannot be a hash.
 
-**Decision.** Secrets are sealed with AES-256-GCM. The sealing key comes from the environment and never enters the database, so a stolen database is not enough. The tenant, endpoint, and secret ID are part of the seal, so a row copied to another endpoint does not open. Several sealing keys can be listed: the first seals, all of them open. So new secrets can move to a new key without downtime.
+**Options.** (a) Store secrets as they are. A stolen database would let someone forge events to every partner. (b) Seal them with a key that the database never sees. (c) Let a cloud key service open them. The key never reaches our programs, but deliveries then depend on that service, and local development would need an account or a stand-in. _Written down on 2027-01-01, after the decision._
+
+**Decision.** (b). Secrets are sealed with AES-256-GCM. The sealing key comes from the environment and never enters the database, so a stolen database is not enough. The tenant, endpoint, and secret ID are part of the seal, so a row copied to another endpoint does not open. Several sealing keys can be listed: the first seals, all of them open. So new secrets can move to a new key without downtime.
 
 The worker is a separate program with its own database role. The public gateway may write a sealed secret but has no permission to read one.
 

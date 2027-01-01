@@ -52,7 +52,7 @@
 | G-04 every MUST has a check | Manual: compare this list with the requirements. Last done on 2026-12-31 |
 | G-05 no secrets | `make secrets`, also in CI |
 | G-06 synthetic data only | Manual: every company, person, and key in the repository is made up. Users have `.test` addresses, which cannot exist on the internet |
-| G-07 decisions recorded | Manual: [adr/](adr) has 24 records, each with its context, decision, and accepted downsides. **Partly met:** 9, 11, 16, 17, 18, and 23 do not list the options considered |
+| G-07 decisions recorded | Manual: [adr/](adr) has 24 records, each with its context, options, decision, and accepted downsides. The options of 9, 11, 16, 17, 18, and 23 were written down later, and say so |
 | G-08 small, clear commits | Manual: read `git log` |
 | S-34 attack only our own systems | `make attack` refuses a target that is not on this machine |
 | G-09, G-10 recorded benchmark | `make bench`, `make bench-limits`; results in `docs/results/` |
