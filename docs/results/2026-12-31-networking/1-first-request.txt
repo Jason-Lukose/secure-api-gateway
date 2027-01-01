@@ -1,0 +1,42 @@
+# One request through a gateway that has just started. Every packet in the box.
+lookup 0.000442  connect 0.000567  first byte 0.016669  total 0.016695  (seconds since the start)
+01:41:20.001013 eth0 Out IP 10.77.0.20.50308 > 10.77.0.53.53: 6914+ [1au] AAAA? api.acme.test. (54)
+01:41:20.001064 eth0 Out IP 10.77.0.20.50308 > 10.77.0.53.53: 22885+ [1au] A? api.acme.test. (54)
+01:41:20.001139 eth0 In IP 10.77.0.53.53 > 10.77.0.20.50308: 6914 0/0/1 (42)
+01:41:20.001173 eth0 In IP 10.77.0.53.53 > 10.77.0.20.50308: 22885* 1/0/1 A 127.0.0.1 (58)
+01:41:20.001334 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [S], seq 1829446280, win 65495, options [mss 65495,sackOK,TS val 798108909 ecr 0,nop,wscale 7], length 0
+01:41:20.001354 lo In IP 127.0.0.1.8080 > 127.0.0.1.48814: Flags [S.], seq 2605788170, ack 1829446281, win 65483, options [mss 65495,sackOK,TS val 798108909 ecr 798108909,nop,wscale 7], length 0
+01:41:20.001364 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [.], ack 1, win 512, options [nop,nop,TS val 798108909 ecr 798108909], length 0
+01:41:20.001436 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [P.], seq 1:92, ack 1, win 512, options [nop,nop,TS val 798108910 ecr 798108909], length 91: HTTP: GET /orders/ok HTTP/1.1
+01:41:20.001443 lo In IP 127.0.0.1.8080 > 127.0.0.1.48814: Flags [.], ack 92, win 511, options [nop,nop,TS val 798108910 ecr 798108910], length 0
+01:41:20.002599 eth0 Out IP 10.77.0.20.42571 > 10.77.0.53.53: 47404+ [1au] AAAA? backend.lab.test. (45)
+01:41:20.002614 eth0 Out IP 10.77.0.20.38537 > 10.77.0.53.53: 3120+ [1au] A? backend.lab.test. (45)
+01:41:20.002724 eth0 In IP 10.77.0.53.53 > 10.77.0.20.38537: 3120* 1/0/1 A 10.77.0.10 (61)
+01:41:20.002756 eth0 In IP 10.77.0.53.53 > 10.77.0.20.42571: 47404 0/0/1 (45)
+01:41:20.003006 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [S], seq 2613256165, win 64240, options [mss 1460,sackOK,TS val 2766892184 ecr 0,nop,wscale 7], length 0
+01:41:20.003039 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [S.], seq 222896995, ack 2613256166, win 65160, options [mss 1460,sackOK,TS val 4130787029 ecr 2766892184,nop,wscale 7], length 0
+01:41:20.003049 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [.], ack 1, win 502, options [nop,nop,TS val 2766892184 ecr 4130787029], length 0
+01:41:20.005312 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 1:1598, ack 1, win 502, options [nop,nop,TS val 2766892186 ecr 4130787029], length 1597
+01:41:20.005351 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [.], ack 1598, win 535, options [nop,nop,TS val 4130787031 ecr 2766892186], length 0
+01:41:20.013594 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [P.], seq 1:2011, ack 1598, win 535, options [nop,nop,TS val 4130787040 ecr 2766892186], length 2010
+01:41:20.013636 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [.], ack 2011, win 534, options [nop,nop,TS val 2766892195 ecr 4130787040], length 0
+01:41:20.014252 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 1598:2208, ack 2011, win 534, options [nop,nop,TS val 2766892195 ecr 4130787040], length 610
+01:41:20.014604 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 2208:2300, ack 2011, win 534, options [nop,nop,TS val 2766892196 ecr 4130787040], length 92
+01:41:20.015184 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [.], ack 2300, win 557, options [nop,nop,TS val 4130787041 ecr 2766892195], length 0
+01:41:20.015626 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [P.], seq 2011:2078, ack 2300, win 557, options [nop,nop,TS val 4130787042 ecr 2766892195], length 67
+01:41:20.015779 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 2300:2331, ack 2078, win 534, options [nop,nop,TS val 2766892197 ecr 4130787042], length 31
+01:41:20.015833 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [P.], seq 2078:2122, ack 2331, win 557, options [nop,nop,TS val 4130787042 ecr 2766892197], length 44
+01:41:20.016439 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 2331:2522, ack 2122, win 534, options [nop,nop,TS val 2766892198 ecr 4130787042], length 191
+01:41:20.016488 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [P.], seq 2522:2553, ack 2122, win 534, options [nop,nop,TS val 2766892198 ecr 4130787042], length 31
+01:41:20.016534 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [.], ack 2553, win 580, options [nop,nop,TS val 4130787043 ecr 2766892198], length 0
+01:41:20.017075 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [P.], seq 2122:2195, ack 2553, win 580, options [nop,nop,TS val 4130787043 ecr 2766892198], length 73
+01:41:20.017122 eth0 In IP 10.77.0.10.9444 > 10.77.0.20.53716: Flags [P.], seq 2195:2242, ack 2553, win 580, options [nop,nop,TS val 4130787043 ecr 2766892198], length 47
+01:41:20.017159 eth0 Out IP 10.77.0.20.53716 > 10.77.0.10.9444: Flags [.], ack 2242, win 534, options [nop,nop,TS val 2766892198 ecr 4130787043], length 0
+01:41:20.017412 lo In IP 127.0.0.1.8080 > 127.0.0.1.48814: Flags [P.], seq 1:167, ack 92, win 512, options [nop,nop,TS val 798108925 ecr 798108910], length 166: HTTP: HTTP/1.1 200 OK
+01:41:20.017421 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [.], ack 167, win 511, options [nop,nop,TS val 798108926 ecr 798108925], length 0
+01:41:20.017651 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [F.], seq 92, ack 167, win 512, options [nop,nop,TS val 798108926 ecr 798108925], length 0
+01:41:20.017762 lo In IP 127.0.0.1.8080 > 127.0.0.1.48814: Flags [F.], seq 167, ack 93, win 512, options [nop,nop,TS val 798108926 ecr 798108926], length 0
+01:41:20.017773 lo In IP 127.0.0.1.48814 > 127.0.0.1.8080: Flags [.], ack 168, win 512, options [nop,nop,TS val 798108926 ecr 798108926], length 0
+
+# What the gateway logged
+{"time":"2027-01-01T01:41:20.017345012Z","level":"INFO","msg":"request","request_id":"G4OP4MKFWCOGG42XCULOFOZMH6","trace_id":"","method":"GET","host":"api.acme.test:8080","path":"/orders/ok","status":200,"bytes":16,"duration_ms":15.593,"tenant":"acme","route":"orders","retries":0,"remote_ip":"127.0.0.1","client_request_id":""}

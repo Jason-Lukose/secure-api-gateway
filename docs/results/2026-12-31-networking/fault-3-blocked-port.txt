@@ -1,0 +1,48 @@
+
+# Symptom
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"error":{"code":"backend_timeout","message":"The backend took too long to respond."},"request_id":"U2NRHOXNIBG53AJLFUPVP5JHHE"}
+
+status 504 after 2.018143 s
+
+# What the gateway logged
+{"time":"2027-01-01T01:41:30.395461794Z","level":"WARN","msg":"backend request failed","request_id":"U2NRHOXNIBG53AJLFUPVP5JHHE","error":"dial tcp 10.77.0.10:9444: i/o timeout"}
+{"time":"2027-01-01T01:41:30.401005377Z","level":"INFO","msg":"request","request_id":"U2NRHOXNIBG53AJLFUPVP5JHHE","trace_id":"","method":"GET","host":"api.acme.test:8080","path":"/orders/ok","status":504,"bytes":129,"duration_ms":2016.949,"tenant":"acme","route":"orders","retries":0,"remote_ip":"127.0.0.1","client_request_id":""}
+
+# The name is right
+$ dig +short backend.lab.test
+10.77.0.10
+
+# The machine is up
+$ ping -c 1 -W 2 backend.lab.test | grep -E "transmitted|time="
+64 bytes from 10.77.0.10: seq=0 ttl=64 time=0.058 ms
+1 packets transmitted, 1 packets received, 0% packet loss
+
+# The port: no answer at all
+$ nc -zv -w 3 backend.lab.test 9444
+nc: connect to backend.lab.test (10.77.0.10) port 9444 (tcp) timed out: Operation in progress
+(exit code 1)
+
+# A port where nothing listens answers at once
+$ nc -zv -w 3 backend.lab.test 9445
+nc: connect to backend.lab.test (10.77.0.10) port 9445 (tcp) failed: Connection refused
+(exit code 1)
+
+# Proof: our SYN goes out again and again, and nothing comes back
+$ timeout 5 tcpdump --immediate-mode -i eth0 -n "tcp port 9444" 2>/dev/null & sleep 1; nc -z -w 3 backend.lab.test 9444; wait
+01:41:34.913873 IP 10.77.0.20.48598 > 10.77.0.10.9444: Flags [S], seq 4198005452, win 64240, options [mss 1460,sackOK,TS val 2766907095 ecr 0,nop,wscale 7], length 0
+01:41:35.945498 IP 10.77.0.20.48598 > 10.77.0.10.9444: Flags [S], seq 4198005452, win 64240, options [mss 1460,sackOK,TS val 2766908127 ecr 0,nop,wscale 7], length 0
+01:41:36.970264 IP 10.77.0.20.48598 > 10.77.0.10.9444: Flags [S], seq 4198005452, win 64240, options [mss 1460,sackOK,TS val 2766909152 ecr 0,nop,wscale 7], length 0
+
+
+# The cause, on the backend
+$ iptables -L INPUT -n -v
+Chain INPUT (policy ACCEPT 60 packets, 16790 bytes)
+ pkts bytes target     prot opt in     out     source               destination         
+   11   660 DROP       tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:9444
+
+# Repaired: the same request
+$ curl -s -m 8 -w "\nstatus %{http_code} after %{time_total} s\n" http://api.acme.test:8080/orders/ok
+{"status":"ok"}
+
+status 200 after 0.007095 s

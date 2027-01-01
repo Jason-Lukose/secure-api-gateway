@@ -1,0 +1,15 @@
+# Five requests on one curl connection, through a gateway that has just started
+connections opened 1, first byte after 0.018336 s
+connections opened 0, first byte after 0.001353 s
+connections opened 0, first byte after 0.000978 s
+connections opened 0, first byte after 0.000591 s
+connections opened 0, first byte after 0.000658 s
+new connections to the gateway: 1
+new connections to the backend: 1
+
+# The gateway's own time for each of them
+"duration_ms":17.159
+"duration_ms":0.856
+"duration_ms":0.457
+"duration_ms":0.399
+"duration_ms":0.484
