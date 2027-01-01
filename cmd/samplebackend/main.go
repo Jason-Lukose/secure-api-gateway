@@ -51,6 +51,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	h := newHandler()
+	h.slowFile = os.Getenv("BACKEND_SLOW_FILE")
 	if dir == "" {
 		log.Info("listening", "addr", ln.Addr().String())
 		return serve(ctx, newServer(h), ln)

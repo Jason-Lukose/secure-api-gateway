@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,10 @@ type handler struct {
 	requests    atomic.Int64
 	connections atomic.Int64
 
+	// slowFile makes every answer slow while it holds a number of milliseconds. For
+	// the networking lab; "" turns it off.
+	slowFile string
+
 	mu    sync.Mutex
 	fails map[string]int // key -> 503 responses sent so far
 }
@@ -50,6 +55,16 @@ func (h *handler) connState(_ net.Conn, state http.ConnState) {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.requests.Add(1)
+	if h.slowFile != "" {
+		text, _ := os.ReadFile(h.slowFile) // no file: not slow
+		if ms, _ := strconv.Atoi(strings.TrimSpace(string(text))); ms > 0 {
+			select {
+			case <-time.After(time.Duration(min(ms, maxDelayMS)) * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
 
 	switch r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:] {
 	case "echo":

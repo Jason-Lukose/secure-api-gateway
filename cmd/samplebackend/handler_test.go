@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -299,5 +301,24 @@ func TestServeShutsDownOnCancel(t *testing.T) {
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("serve did not return")
+	}
+}
+
+func TestSlowFile(t *testing.T) {
+	h := newHandler()
+	h.slowFile = filepath.Join(t.TempDir(), "slow")
+	took := func() time.Duration {
+		start := time.Now()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/ok", nil))
+		return time.Since(start)
+	}
+	if d := took(); d > 50*time.Millisecond {
+		t.Errorf("without the file it took %v", d)
+	}
+	if err := os.WriteFile(h.slowFile, []byte("60\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d := took(); d < 60*time.Millisecond {
+		t.Errorf("with the file it took only %v", d)
 	}
 }
