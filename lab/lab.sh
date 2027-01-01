@@ -22,6 +22,8 @@ certificate() {
     openssl x509 -req -CA ca.pem -CAkey ca-key.pem -copy_extensions copyall -not_before 20200101000000Z -not_after $4 -out $1.new 2>/dev/null &&
     mv $1-key.new $1-key.pem && mv $1.new $1.pem"
 }
+# Stops everything and deletes the lab's private keys.
+remove() { c down --remove-orphans >/dev/null 2>&1 || true; rm -rf $files/certs; }
 good_certificate() { certificate server backend.lab.test serverAuth 20491231000000Z; }
 
 up() {
@@ -75,7 +77,7 @@ want() { grep -qE -- "$2" "$1" || { echo "FAIL $1 does not show: $2" >&2; exit 1
 case "${1:-}" in
 run)
   out=${2:-$files/out}; mkdir -p "$out"
-  trap 'c down >/dev/null 2>&1' EXIT
+  trap remove EXIT
   up
   . lab/normal.sh
   . lab/faults.sh
@@ -99,7 +101,7 @@ reveal)
   [ -f $files/fault ] || { echo "nothing was broken; start with: make lab-practice" >&2; exit 1; }
   echo "The fault was: $(cat $files/fault). See docs/NETWORKING.md."
   rm -f $files/fault
-  c down >/dev/null 2>&1 ;;
-down) c down --remove-orphans ;;
+  remove ;;
+down) remove ;;
 *) echo "usage: $0 run [folder] | practice | reveal | down" >&2; exit 2 ;;
 esac
