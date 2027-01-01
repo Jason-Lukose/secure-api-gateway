@@ -21,15 +21,19 @@ func hexString(b []byte) string { return hex.EncodeToString(b) }
 
 func TestS14_LimitHoldsAcrossInstances(t *testing.T) {
 	addr := testenv.Redis(t)
-	limit := config.RateLimit{PerMinute: 60_000, Burst: 100} // 1,000 a second
+	ctx := context.Background()
+	// 1,000 a second. The bucket starts empty and is too large to fill up, because a
+	// full one gains nothing: a pause of a busy machine would look like an error.
+	limit := config.RateLimit{PerMinute: 60_000, Burst: 100_000}
 	k := randomKey()
-	clock := client(t, addr)
-	redisNow := func() time.Time {
-		now, err := clock.Time(context.Background()).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return now
+	rdb := client(t, addr)
+	now, err := rdb.Time(ctx).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := now.UnixMicro()
+	if err := rdb.HSet(ctx, redisName(k), "level", 0, "at", start).Err(); err != nil {
+		t.Fatal(err)
 	}
 
 	var instances []*Limiter
@@ -39,13 +43,12 @@ func TestS14_LimitHoldsAcrossInstances(t *testing.T) {
 
 	var allowed, denied atomic.Int64
 	var wg sync.WaitGroup
-	begin := redisNow()
 	stop := time.Now().Add(3 * time.Second)
 	for _, l := range instances {
 		for range 4 {
 			wg.Go(func() {
 				for time.Now().Before(stop) {
-					d, err := l.Allow(context.Background(), k, limit, config.RedisDownStrict, false)
+					d, err := l.Allow(ctx, k, limit, config.RedisDownStrict, false)
 					switch {
 					case err != nil:
 						t.Errorf("Allow: %v", err)
@@ -60,14 +63,24 @@ func TestS14_LimitHoldsAcrossInstances(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	elapsed := redisNow().Sub(begin)
 
-	want := float64(limit.Burst) + 1000*elapsed.Seconds()
-	got := float64(allowed.Load())
-	t.Logf("allowed %.0f, denied %d, limit allows %.1f over %v (%+.3f%%)",
-		got, denied.Load(), want, elapsed, 100*(got-want)/want)
-	if got > want || got < 0.99*want {
-		t.Errorf("allowed %.0f, want between %.1f and %.1f", got, 0.99*want, want)
+	// Redis keeps the time of the last request and what was left then, so the count
+	// can be exact: every token that came in was either given out once or is left.
+	v, err := rdb.HMGet(ctx, redisName(k), "level", "at").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	level, at := parseInt(t, v[0]), parseInt(t, v[1])
+	got := allowed.Load()
+	t.Logf("allowed %d, denied %d in %v", got, denied.Load(), time.Duration(at-start)*time.Microsecond)
+	// Redis's clock can step back a little. The script then counts that moment twice by
+	// this clock, which is right in real time. So allow 0.1% there, and nothing below.
+	extra := level - ((at-start)*int64(limit.PerMinute) - got*unitsPerToken)
+	if extra < 0 || extra > (at-start)*int64(limit.PerMinute)/1000 {
+		t.Errorf("%d units too many (one request is %d)", extra, unitsPerToken)
+	}
+	if got == 0 || denied.Load() == 0 {
+		t.Error("the instances never reached the limit")
 	}
 }
 
